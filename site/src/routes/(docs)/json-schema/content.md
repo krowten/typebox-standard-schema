@@ -30,6 +30,7 @@ Type.Read(User)['~standard'].jsonSchema.output({ target: 'openapi-3.0' })
 //     id: { type: 'string', readOnly: true },
 //     email: { type: 'string', format: 'email' },
 //   },
+//   not: { anyOf: [{ required: ['password'] }] },
 // }
 ```
 
@@ -42,7 +43,17 @@ Both methods describe the shape the schema validates:
 
 In an OpenAPI document generated from these, the request body has no `id` and the response has no `password`.
 
-`input` and `output` differ only in defaults. Validation fills a missing property from its `default`, so `input` leaves such properties optional and `output` marks them required.
+`input` and `output` differ in two ways:
+
+- **Defaults.** Validation fills a missing property from its `default`, so `input` leaves such properties optional and `output` marks them required.
+- **Cut keys of open objects.** A TypeBox object accepts additional properties unless it says `additionalProperties: false`. When a projection cuts a field from such an object (`Type.Read` cutting `password`), validation strips that key from the result, but extra keys still pass. So `output` forbids the cut keys by name, and a consumer that checks or trims a value by the JSON Schema alone can't let a `password` through:
+
+  ```ts
+  Type.Read(User)['~standard'].jsonSchema.output({ target: 'draft-2020-12' })
+  // { type: 'object', properties: { ... }, not: { anyOf: [{ required: ['password'] }] } }
+  ```
+
+  The rule is written as `not` + `required`, so every target can express it, OpenAPI 3.0 included. If the object already has its own `not`, the rule goes into `allOf` beside it. A closed object (`additionalProperties: false`) needs no rule and gets none. `input` stays silent: a cut key sent in is accepted and dropped, not refused.
 
 Every call builds a fresh object. Some consumers (the AI SDK is one) modify the schema they receive, and that can't reach your schema or the next caller.
 

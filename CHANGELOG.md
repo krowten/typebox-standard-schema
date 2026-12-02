@@ -18,6 +18,20 @@ All notable changes to this package are documented here. The format follows
   typebox would otherwise drop from the result without a word. Typed as
   `TComposite` / `TOverride`.
 
+### Fixed
+
+- **The output JSON Schema of a projection over an open object now forbids
+  the cut keys.** An object is open unless it says
+  `additionalProperties: false`, TypeBox's default included. For
+  `Type.Read(Type.Object({ ..., password: Type.Writeonly(...) }))` the output
+  JSON Schema used to accept `password` as an additional property, while
+  validation strips it, so a consumer that checks or trims a value by the
+  published schema let it through. `jsonSchema.output()` now adds
+  `not: { anyOf: [{ required: ['password'] }] }` (into `allOf` when the object
+  has its own `not`), which every target can express, OpenAPI 3.0 included.
+  The input side is unchanged: a cut key sent in is accepted and dropped, not
+  refused. Validation is unchanged.
+
 ## [0.1.0] — 2026-10-28
 
 First public release.

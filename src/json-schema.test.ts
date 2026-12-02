@@ -397,6 +397,39 @@ describe('projection semantics', () => {
     expect(out.properties.id.readOnly).toBe(true)
   })
 
+  test('a key cut from an open object is forbidden on the output side, in every target', () => {
+    const fields = { name: Type.String(), password: Type.Writeonly(Type.String()), token: Type.Writeonly(Type.String()) }
+    const open = { explicit: Type.Object(fields, { additionalProperties: true }), default: Type.Object(fields) }
+    for (const [kind, schema] of Object.entries(open)) {
+      const read = Type.Read(schema)
+      // Validation is unchanged: extras stay, cut keys are stripped.
+      expect(validate(read, { name: 'a', extra: 1, password: 'x' }) as unknown).toEqual({ success: true, data: { name: 'a', extra: 1 } })
+      for (const target of targets) {
+        const output = gen(read, 'output', target)
+        expect(output.not, `${kind} ${target}`).toEqual({ anyOf: [{ required: ['password'] }, { required: ['token'] }] })
+        const check = target === 'draft-2020-12' ? ajv2020().compile(output) : ajv07().compile(target === 'openapi-3.0' ? oasToDraft07(output) as Out : output)
+        expect(check({ name: 'a', extra: 1 }), `${kind} ${target}`).toBe(true)
+        expect(check({ name: 'a', password: 'x' }), `${kind} ${target}`).toBe(false)
+        expect(check({ name: 'a', token: 'x' }), `${kind} ${target}`).toBe(false)
+        // A cut key sent to the input side is accepted and dropped, so it is not refused there.
+        expect(gen(read, 'input', target).not, `${kind} ${target}`).toBeUndefined()
+      }
+    }
+  })
+
+  test('the cut-key rule: skipped for a closed object, alongside an author\'s own `not`', () => {
+    const closed = Type.Object({ name: Type.String(), p: Type.Writeonly(Type.String()) }, { additionalProperties: false })
+    const closedOut = gen(Type.Read(closed), 'output', 'draft-2020-12')
+    expect(closedOut.not).toBeUndefined()
+    expect(closedOut.allOf).toBeUndefined()
+    const withNot = Type.Object({ name: Type.String(), p: Type.Writeonly(Type.String()) }, { not: { required: ['banned'] } })
+    const out = gen(Type.Read(withNot), 'output', 'draft-2020-12')
+    expect(out.not).toEqual({ required: ['banned'] })
+    expect(out.allOf).toEqual([{ not: { anyOf: [{ required: ['p'] }] } }])
+    // Nothing was cut: no rule.
+    expect(gen(Type.Read(Type.Object({ name: Type.String() })), 'output', 'draft-2020-12').not).toBeUndefined()
+  })
+
   test('Type.Read(Type.Write(S)) drops both', () => {
     expect(Object.keys(gen(Type.Read(Type.Write(S)), 'input', 'draft-07').properties)).toEqual(['email', 'nick'])
   })

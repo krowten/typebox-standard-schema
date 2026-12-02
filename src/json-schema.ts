@@ -7,6 +7,8 @@
 // projection has already cut the fields; this module only normalizes the
 // result. It works on plain JSON and knows nothing about typebox.
 
+import { excludedKey } from './projection'
+
 export type JsonSchemaTarget = 'draft-2020-12' | 'draft-07' | 'openapi-3.0' | (string & {})
 
 // `libraryOptions` (all optional, unknown keys ignored):
@@ -395,6 +397,28 @@ function inline(node: Node, defs: Record<string, Node>, stack: string[]): Node {
 
 const computedDefault = '\u0000typebox-standard-schema:computed-default'
 
+// A projection cut these keys from an object that still accepts additional
+// properties, which is every object without `additionalProperties: false`
+// (typebox's default is open). Validation strips them (strip() in
+// validate.ts), so the output never carries one, but the JSON Schema would
+// still accept them as extras: a consumer that checks or trims a value by the
+// published schema would let a writeOnly password through. The output side
+// forbids them by name, as `not: { anyOf: [{ required: [key] }] }`, which
+// every target can express (OpenAPI 3.0 has no propertyNames). The input side
+// stays silent: there a cut key is accepted and dropped, not refused.
+function forbidCutKeys(value: unknown): unknown {
+  if (!isNode(value))
+    return value
+  const cut = value[excludedKey]
+  const closed = value.additionalProperties === false && value.patternProperties === undefined
+  if (!Array.isArray(cut) || cut.length === 0 || closed)
+    return value
+  const forbid = { anyOf: cut.map(key => ({ required: [key] })) }
+  if (value.not === undefined)
+    return { ...value, not: forbid }
+  return { ...value, allOf: [...(Array.isArray(value.allOf) ? value.allOf : []), { not: forbid }] }
+}
+
 function dropComputedDefaults(value: unknown): void {
   if (Array.isArray(value)) {
     value.forEach(dropComputedDefaults)
@@ -427,7 +451,11 @@ export function emitJsonSchema(schema: object, io: JsonSchemaIo, options: JsonSc
   // placeholder so its property still counts as defaulted, and is dropped below.
   let plain: unknown
   try {
-    plain = JSON.parse(JSON.stringify(schema, (key, value) => key === 'default' && typeof value === 'function' ? computedDefault : value))
+    plain = JSON.parse(JSON.stringify(schema, (key, value) => {
+      if (key === 'default' && typeof value === 'function')
+        return computedDefault
+      return io === 'output' ? forbidCutKeys(value) : value
+    }))
   }
   catch (error) {
     fail(`schema is not JSON-serializable (${(error as Error).message})`)
