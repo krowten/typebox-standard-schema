@@ -4,6 +4,20 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org) (0.x — minor may break).
 
+## [Unreleased]
+
+### Added
+
+- **`Type.Composite` and `Type.Override`.** `Type.Composite([A, B])` flattens
+  an intersection into one object (typebox 1.x dropped its own Composite;
+  `Evaluate(Intersect(...))` is the idiom it hides), keeping `$id`, `title`
+  and `description` from its options. `Type.Override(Base, { status })`
+  replaces fields instead of intersecting them, so an incompatible
+  replacement is not silently `never`. Both take projections and adopted
+  schemas, and refuse a schema built elsewhere that was not adopted, which
+  typebox would otherwise drop from the result without a word. Typed as
+  `TComposite` / `TOverride`.
+
 ## [0.1.0] — 2026-10-28
 
 First public release.

@@ -4,9 +4,9 @@
 // compose by value (nested objects) — for recursive types use Type.Cyclic,
 // whose string refs resolve against its own inline $defs.
 
-import type { TKeysToIndexer, TObject, TOmit, TPartial, TPick, TRequired, TSchema, TSchemaOptions } from 'typebox'
+import type { TKeysToIndexer, TObject, TOmit, TPartial, TPick, TProperties, TRequired, TSchema, TSchemaOptions } from 'typebox'
 import type { WithStandard } from './standard'
-import type { TRead, TReadonly, TReshaped, TWrite, TWriteonly } from './types'
+import type { TComposite, TOverride, TRead, TReadonly, TReshaped, TWrite, TWriteonly } from './types'
 import OriginalType from 'typebox'
 import { carryCuts, cloneWith, modeOf, originOf, preserveProjection, projectionOf, rebuildChildren, recordOrigin, suffixIds, tag, topLevelCuts, untagged } from './projection'
 import { attachStandard } from './validate'
@@ -172,6 +172,8 @@ const custom: Record<string, unknown> = {
   Write,
   Readonly,
   Writeonly,
+  Composite,
+  Override,
   Partial,
   Required: reshaping(wrapFactory(OriginalType.Required as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema, true),
   Pick: reshaping(wrapFactory(OriginalType.Pick as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema),
@@ -200,6 +202,8 @@ type CustomType = Omit<typeof OriginalType, 'Readonly' | 'Partial' | 'Required' 
   Write: <T extends TSchema>(schema: T, options?: ProjectionOptions) => TWrite<T>
   Readonly: <T extends TSchema>(schema: T) => TReadonly<T>
   Writeonly: <T extends TSchema>(schema: T) => TWriteonly<T>
+  Composite: <Schemas extends TSchema[]>(schemas: [...Schemas], options?: TSchemaOptions) => TComposite<Schemas>
+  Override: <T extends TSchema, P extends TProperties>(schema: T, fields: P, options?: TSchemaOptions) => TOverride<T, P>
   Partial: <T extends TSchema>(type: T, options?: TSchemaOptions) => TReshaped<T, TPartial<T>>
   Required: <T extends TSchema>(type: T, options?: TSchemaOptions) => TReshaped<T, TRequired<T>>
   Pick: {
@@ -507,4 +511,49 @@ function normalizeAdopted(schema: TSchema, seen = new Set<TSchema>()): TSchema {
 // ~standard. Use this for any schema NOT built via our `Type`.
 export function adopt<T extends TSchema>(schema: T): WithStandard<T> {
   return attachStandard(normalizeAdopted(schema)) as WithStandard<T>
+}
+
+// typebox 1.x has no Composite (0.34 had one): Evaluate over an Intersect is
+// the idiom, and not one anyone guesses. Both go through our own wrapped
+// factories, so a projection among the members is re-derived rather than
+// rebuilt without its cuts. Evaluate keeps nothing of the node it flattens,
+// options included, so $id, title and description go on the result instead.
+function Composite<Schemas extends TSchema[]>(schemas: [...Schemas], options?: TSchemaOptions): TComposite<Schemas> {
+  if (!Array.isArray(schemas))
+    throw new TypeError('Type.Composite expects an array of schemas')
+  schemas.forEach(schema => assertOwn(schema, 'Composite'))
+  const evaluated = Type.Evaluate(Type.Intersect(schemas)) as TSchema
+  return (options ? attachStandard(cloneWith(evaluated, options)) : evaluated) as TComposite<Schemas>
+}
+
+// Replacing a field omits it first, because an intersection is a real
+// intersection at both levels: `string` and `number` meet as never, and the
+// JSON as {"not":{}}, while `properties` and `required` still list the key.
+// A replacement that happens to be compatible narrows instead, and one that
+// re-declares the field drops the base's constraints on it without a word.
+// Omitting first makes all three a plain replacement.
+function Override<T extends TSchema, P extends TProperties>(schema: T, fields: P, options?: TSchemaOptions): TOverride<T, P> {
+  // Checked before Omit: typebox's Omit hands back an empty but branded
+  // object for a foreign schema, and every field of the base would vanish.
+  assertOwn(schema, 'Override')
+  if (typeof fields !== 'object' || fields === null || Array.isArray(fields) || isSchema(fields))
+    throw new TypeError('Type.Override expects a properties object as its second argument')
+  Object.values(fields).forEach(field => assertOwn(field, 'Override'))
+  const kept = Type.Omit(schema, Object.keys(fields)) as TSchema
+  return Composite([kept, Type.Object(fields) as TSchema], options) as unknown as TOverride<T, P>
+}
+
+// typebox recognises its own nodes by `~kind` and quietly drops anything
+// else: an intersection with a schema it did not build loses that schema's
+// fields, and the JSON stays valid enough that nothing says so. A
+// schema-shaped object without the brand is refused instead.
+const schemaKeywords = ['type', 'properties', 'items', 'prefixItems', 'anyOf', 'allOf', 'oneOf', '$ref', 'enum', 'const', 'patternProperties']
+
+function assertOwn(value: unknown, factory: string): void {
+  if (isSchema(value))
+    return
+  const looksLikeSchema = typeof value === 'object' && value !== null && schemaKeywords.some(keyword => keyword in value)
+  throw new TypeError(looksLikeSchema
+    ? `Type.${factory} received a schema built outside this package. typebox would silently drop it from the result; pass it through adopt() first.`
+    : `Type.${factory} expects schemas built with Type`)
 }

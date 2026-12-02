@@ -1,6 +1,6 @@
 // Type-level companions to the runtime utilities in type.ts.
 
-import type { TArray, TDependent, TIntersect, TObject, TOptional, TProperties, TRecord, TRest, TSchema, TTuple, TUnion } from 'typebox'
+import type { TArray, TDependent, TEvaluate, TIntersect, TLiteral, TObject, TOmit, TOptional, TProperties, TRecord, TRest, TSchema, TTuple, TUnion } from 'typebox'
 
 // ─── Readonly / Writeonly marks ──────────────────────────────────────────────
 // TypeBox erases schema options from the type level, so a plain
@@ -12,6 +12,24 @@ import type { TArray, TDependent, TIntersect, TObject, TOptional, TProperties, T
 
 export type TReadonly<T extends TSchema> = T & { readOnly: true }
 export type TWriteonly<T extends TSchema> = T & { writeOnly: true }
+
+// ─── Composite / Override ────────────────────────────────────────────────────
+// Spelled in typebox's own operators rather than as a hand-written object
+// shape, because both are exactly what the runtime builds: Composite is
+// Evaluate(Intersect(...)), Override is that over the schema minus the keys
+// being replaced. A hand-written shape would be a second copy of typebox's
+// flattening rules.
+
+export type TComposite<Schemas extends TSchema[]> = TEvaluate<TIntersect<Schemas>>
+
+// TOmit takes an indexer schema here, not a key list: typebox's own key-list
+// overload turns the keys into an indexer by destructuring a tuple, and
+// `keyof P` is a union, which has no tuple form. A single TLiteral carrying the
+// whole union reaches the same operator, and typebox reduces it to the union's
+// members.
+export type TOverride<T extends TSchema, P extends TProperties> = TComposite<
+  [TOmit<T, TLiteral<keyof P & string>>, TObject<P>]
+>
 
 // ─── TRead / TWrite (type-level projections) ─────────────────────────────────
 // Schema-type transforms mirroring the runtime projections:

@@ -15,7 +15,7 @@ export type { StandardProps, WithStandard } from './standard'
 export type { ProjectionOptions } from './type'
 export { adopt, Type } from './type'
 
-export type { TRead, TReadonly, TValidated, TWrite, TWriteonly } from './types'
+export type { TComposite, TOverride, TRead, TReadonly, TValidated, TWrite, TWriteonly } from './types'
 export type { ValidationError, ValidationIssue, ValidationResult } from './validate'
 export { isValidationError, parse, validate } from './validate'
 // Curated re-exports: the types consumers actually need, plus Value for ad-hoc
