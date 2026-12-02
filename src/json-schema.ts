@@ -13,7 +13,7 @@ export type JsonSchemaTarget = 'draft-2020-12' | 'draft-07' | 'openapi-3.0' | (s
 
 // `libraryOptions` (all optional, unknown keys ignored):
 //
-// - keepIds: boolean        keep `$id` (stripped by default)
+// - keepIds: boolean        keep `$id` (default true; see settleIds)
 // - inlineRoot: boolean     inline a root that is only a `$ref`, as produced by
 //                           Type.Cyclic (default true)
 // - components: object      openapi-3.0 only: a bag the recursive definitions
@@ -93,12 +93,12 @@ function mapChildren(node: Node, f: (child: Node) => Node, skip: readonly string
 const encodeName = (name: string): string => name.replaceAll('~', '~0').replaceAll('/', '~1')
 const decodeName = (name: string): string => decodeURIComponent(name).replaceAll('~1', '/').replaceAll('~0', '~')
 
-// ─── Stage 1: hoist definitions, resolve refs, drop $id ─────────────────────
+// ─── Stage 1: hoist definitions, resolve refs ────────────────────────────────
 // typebox's Type.Cyclic emits bare-name refs ({ $ref: 'Node' }) resolved
 // against the nearest enclosing $defs entry (whose $id equals its key). Every
 // definition, however deeply nested, is lifted to one root map and refs become
 // real JSON pointers for the target.
-function hoist(root: Node, target: string, keepIds: boolean): { node: Node, defs: Record<string, Node> } {
+function hoist(root: Node, target: string): { node: Node, defs: Record<string, Node> } {
   const defs: Record<string, Node> = {}
   const sources = new Map<string, string>()
   const ids = new Map<string, Node>()
@@ -177,12 +177,43 @@ function hoist(root: Node, target: string, keepIds: boolean): { node: Node, defs
     delete out.definitions
     if (typeof out.$ref === 'string')
       out.$ref = resolve(out.$ref, local)
-    if (!keepIds)
-      delete out.$id
     return out
   }
 
   return { node: visit(root, []), defs }
+}
+
+// `$id` stays where the author put it, so a consumer that cannot pass
+// libraryOptions (any generic Standard Schema tool) still sees the names. It
+// is dropped only where a validator could no longer read the document:
+// - on a hoisted definition: its `$defs` key names it, and typebox's Type.Cyclic
+//   sets `$id` equal to that key anyway;
+// - on a repeat: Ajv refuses two schemas under one `$id`, and a schema nested
+//   twice is the common case, so only the first occurrence keeps it;
+// - above a local `$ref` below the root: `$id` starts a new base URI, which
+//   would resolve '#/$defs/Node' against itself instead of the document.
+function settleIds(hoisted: { node: Node, defs: Record<string, Node> }, keepIds: boolean): void {
+  const seen = new Set<string>()
+  // Returns whether the subtree holds a local ref.
+  function walk(node: Node, isRoot: boolean): boolean {
+    let local = typeof node.$ref === 'string' && node.$ref.startsWith('#')
+    mapChildren(node, (child) => {
+      local = walk(child, false) || local
+      return child
+    })
+    if (typeof node.$id === 'string') {
+      if (!keepIds || (local && !isRoot) || seen.has(node.$id))
+        delete node.$id
+      else
+        seen.add(node.$id)
+    }
+    return local
+  }
+  walk(hoisted.node, true)
+  for (const def of Object.values(hoisted.defs)) {
+    delete def.$id
+    walk(def, false)
+  }
 }
 
 // ─── Stage 2: per-node rules (representability, io, target) ─────────────────
@@ -442,7 +473,7 @@ export function emitJsonSchema(schema: object, io: JsonSchemaIo, options: JsonSc
   if (typeof target !== 'string' || !(supported as readonly string[]).includes(target))
     fail(`unsupported JSON Schema target ${JSON.stringify(target)} (supported: ${supported.join(', ')})`)
   const library = options.libraryOptions ?? {}
-  const keepIds = library.keepIds === true
+  const keepIds = library.keepIds !== false
   const components = isNode(library.components) ? library.components : undefined
 
   // None of typebox's markers or this package's own bookkeeping is enumerable,
@@ -464,7 +495,8 @@ export function emitJsonSchema(schema: object, io: JsonSchemaIo, options: JsonSc
     fail('only object schemas can be converted')
 
   delete plain.$schema // a foreign draft header (adopted schemas) is replaced below
-  const hoisted = hoist(plain, target, keepIds)
+  const hoisted = hoist(plain, target)
+  settleIds(hoisted, keepIds)
   let root = transform(hoisted.node, io, target)
   const defs = Object.fromEntries(Object.entries(hoisted.defs).map(([name, def]) => [name, transform(def, io, target)]))
 

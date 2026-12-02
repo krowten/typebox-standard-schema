@@ -83,7 +83,18 @@ const schema = Tree['~standard'].jsonSchema.input({
 
 `libraryOptions` takes:
 
-- `keepIds` (default `false`): keep `$id`. It's stripped by default, because nesting the same schema twice would repeat an `$id` and Ajv refuses to compile that. Turn it on when a doc generator should use the names.
+- `keepIds` (default `true`): keep the `$id`s you put on your schemas, so any tool reading the JSON Schema sees their names. Pass `false` to strip every `$id`. OpenAPI 3.0 has no `$id` and never gets one. Even with the default, an `$id` is dropped in three places, where keeping it would make the document unreadable to a validator:
+  - **On a repeat.** JSON Schema leaves two schemas under one `$id` undefined, and Ajv refuses to compile such a document. A schema nested twice keeps its `$id` at the first occurrence only. The second occurrence **loses its name**: it is emitted as a plain inline schema, so a doc generator that names components by `$id` sees it as anonymous. Below, `shipping` has the same shape as `billing` but no `$id`.
+  - **On a definition lifted into `$defs`** (`Type.Cyclic` ones included). Its `$defs` key is its name, and `Type.Cyclic` sets `$id` equal to that key anyway.
+  - **Above a local `$ref`, below the root.** An `$id` starts a new base URI, so a `$ref` to `#/$defs/Node` inside that node would resolve against the node itself, which has no `$defs`, instead of against the document. A named object holding a recursive field therefore comes out without its `$id`. The root keeps its `$id`, since it is the document's base.
+
+  ```ts
+  const Address = Type.Object({ city: Type.String() }, { $id: 'Address' })
+  const Order = Type.Object({ billing: Address, shipping: Address }, { $id: 'Order' })
+
+  Order['~standard'].jsonSchema.input({ target: 'draft-2020-12' })
+  // { $id: 'Order', properties: { billing: { $id: 'Address', ... }, shipping: { type: 'object', ... } }, ... }
+  ```
 - `inlineRoot` (default `true`): inline a root that is only a `$ref`.
 - `components`: the OpenAPI 3.0 bag described above.
 

@@ -25,7 +25,7 @@ Everything ships from the single entry point, `typebox-standard-schema`.
 | `TValidated<T>` | The shape `validate` checks: `TWrite<T>` for a full schema, `T` itself when it already is a projection. |
 | `ProjectionOptions` | Options accepted by `Type.Read`/`Type.Write` (`suffix` + any schema options). |
 | `schema['~standard'].jsonSchema` | `input(options)` / `output(options)` — [Standard JSON Schema](/json-schema): a fresh JSON Schema of what the schema validates. |
-| `JsonSchemaTarget`, `JsonSchemaOptions` | `'draft-2020-12' \| 'draft-07' \| 'openapi-3.0'`, and `{ target, libraryOptions? }` (`keepIds`, `inlineRoot`, `components`). |
+| `JsonSchemaTarget`, `JsonSchemaOptions` | `'draft-2020-12' \| 'draft-07' \| 'openapi-3.0'`, and `{ target, libraryOptions? }` (`keepIds`, default `true`; `inlineRoot`, default `true`; `components`, OpenAPI 3.0 only — see [options](/json-schema#options)). |
 | `StandardProps`, `WithStandard<T>` | The `~standard` interface shape and the type `adopt` returns. |
 | `TSchema`, `TObject`, `TArray`, `TOptional`, `TProperties`, `TSchemaOptions` | Common TypeBox types, re-exported for convenience. |
 

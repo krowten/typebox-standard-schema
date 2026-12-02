@@ -18,6 +18,27 @@ All notable changes to this package are documented here. The format follows
   typebox would otherwise drop from the result without a word. Typed as
   `TComposite` / `TOverride`.
 
+### Changed
+
+- **Breaking: `~standard.jsonSchema` keeps `$id` by default.** The `$id`s you
+  put on schemas now reach the JSON Schema, so a tool that cannot pass
+  `libraryOptions` (any generic Standard Schema consumer) still sees the
+  names. `libraryOptions.keepIds` now defaults to `true`; pass `false` for
+  the old output. OpenAPI 3.0 output carries no `$id`, as before. An `$id` is
+  still dropped in three places, where keeping it would make the document
+  unreadable to a validator:
+  - **on a repeat.** JSON Schema leaves two schemas under one `$id`
+    undefined, and Ajv refuses to compile such a document. A schema nested
+    twice keeps its `$id` at the first occurrence only; the second one loses
+    its name and is emitted as a plain inline schema.
+  - **on a definition lifted into `$defs`**, `Type.Cyclic` ones included:
+    the `$defs` key is its name, and Type.Cyclic sets `$id` equal to that key
+    anyway.
+  - **above a local `$ref` below the root.** An `$id` starts a new base URI,
+    so a `$ref` to `#/$defs/Node` inside that node would resolve against the
+    node itself, which has no `$defs`, instead of against the document. The
+    root keeps its `$id`: it is the document's base.
+
 ### Fixed
 
 - **The output JSON Schema of a projection over an open object now forbids

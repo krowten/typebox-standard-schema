@@ -523,10 +523,84 @@ describe('definitions and refs', () => {
     expect(() => gen(Type.Object({ a: Type.Ref('Nope') }), 'input', 'draft-07')).toThrow('typebox-standard-schema: cannot resolve $ref "Nope"')
   })
 
-  test('$id is stripped by default (duplicates would break Ajv) and kept with keepIds', () => {
-    expect('$id' in gen(S, 'input', 'draft-07')).toBe(false)
-    expect(gen(S, 'input', 'draft-07', { keepIds: true }).$id).toBe('/user')
+  test('$id is kept by default, stripped with keepIds: false, and never emitted in OpenAPI 3.0', () => {
+    expect(gen(S, 'input', 'draft-07').$id).toBe('/user')
+    expect(gen(S, 'output', 'draft-2020-12').$id).toBe('/user')
+    expect(gen(Type.Read(S, { suffix: 'Read' }), 'output', 'draft-2020-12').$id).toBe('/userRead')
     expect(gen(S, 'input', 'draft-07', { keepIds: false }).$id).toBeUndefined()
+    expect(gen(S, 'input', 'openapi-3.0').$id).toBeUndefined()
+  })
+
+  test('Ajv 2020 compiles a recursive schema under $ids', () => {
+    const Tree = Type.Cyclic({ Node: Type.Object({ value: Type.Number(), children: Type.Array(Type.Ref('Node')) }) }, 'Node')
+    const Forest = Type.Object({ main: Tree, named: Type.Object({ tree: Tree }, { $id: 'Named' }) }, { $id: 'Forest' })
+    const out = gen(Forest, 'input', 'draft-2020-12')
+    // The root is the base: its $id stays. 'Named' holds a '#/$defs/Node' ref, which its $id would rebase.
+    expect(out.$id).toBe('Forest')
+    expect(out.properties.named.$id).toBeUndefined()
+    expect(out.$defs.Node.$id).toBeUndefined()
+    const check = ajv2020().compile(out)
+    const leaf = { value: 3, children: [] }
+    expect(check({ main: { value: 1, children: [leaf] }, named: { tree: { value: 2, children: [leaf] } } })).toBe(true)
+    expect(check({ main: { value: 1, children: [] }, named: { tree: { value: 2, children: [{ value: 'x', children: [] }] } } })).toBe(false)
+    // A recursive root on its own.
+    const tree = ajv2020().compile(gen(Tree, 'input', 'draft-2020-12'))
+    expect(tree({ value: 1, children: [leaf] })).toBe(true)
+    expect(tree({ value: 1, children: [{ value: 'x', children: [] }] })).toBe(false)
+  })
+
+  test('Ajv 2020 compiles a schema nested twice; the repeat loses its $id but not its rules', () => {
+    const Address = Type.Object({ city: Type.String({ minLength: 1 }) }, { $id: 'Address' })
+    const Order = Type.Object({ billing: Address, shipping: Address })
+    const out = gen(Order, 'input', 'draft-2020-12')
+    expect(out.properties.billing.$id).toBe('Address')
+    expect(out.properties.shipping.$id).toBeUndefined()
+    expect({ ...out.properties.shipping, $id: 'Address' }).toEqual(out.properties.billing)
+    const check = ajv2020().compile(out)
+    expect(check({ billing: { city: 'a' }, shipping: { city: 'b' } })).toBe(true)
+    expect(check({ billing: { city: 'a' }, shipping: { city: '' } })).toBe(false)
+  })
+
+  test('Ajv 2020 compiles the output of Type.Read over a named schema nested twice', () => {
+    const Account = Type.Object({ id: Type.Readonly(Type.String()), password: Type.Writeonly(Type.String()) }, { $id: 'Account' })
+    const Team = Type.Object({ owner: Account, members: Type.Array(Account) }, { $id: 'Team' })
+    for (const [read, suffix] of [[Type.Read(Team), ''], [Type.Read(Team, { suffix: 'Read' }), 'Read']] as const) {
+      const out = gen(read, 'output', 'draft-2020-12')
+      expect(out.$id).toBe(`Team${suffix}`)
+      expect(out.properties.owner.$id).toBe(`Account${suffix}`)
+      expect(out.properties.members.items.$id).toBeUndefined()
+      const check = ajv2020().compile(out)
+      expect(check({ owner: { id: 'o' }, members: [{ id: 'm' }] })).toBe(true)
+      // The cut key is forbidden at both occurrences, named or not.
+      expect(check({ owner: { id: 'o', password: 'x' }, members: [] })).toBe(false)
+      expect(check({ owner: { id: 'o' }, members: [{ id: 'm', password: 'x' }] })).toBe(false)
+    }
+  })
+
+  test('$id is dropped only where a validator could not read the document', () => {
+    // OpenAPI 3.0 never carries $id, and needs components for the recursive field.
+    const Address = Type.Object({ city: Type.String() }, { $id: 'Address' })
+    const Tree = Type.Cyclic({ Node: Type.Object({ value: Type.Number(), children: Type.Array(Type.Ref('Node')) }) }, 'Node')
+    const Order = Type.Object({
+      billing: Address,
+      shipping: Address,
+      tree: Tree,
+      wrapped: Type.Object({ tree: Tree }, { $id: 'Wrapper' }),
+    }, { $id: 'Order' })
+    const value = { billing: { city: 'a' }, shipping: { city: 'b' }, tree: { value: 1, children: [] }, wrapped: { tree: { value: 2, children: [{ value: 3, children: [] }] } } }
+    for (const target of ['draft-2020-12', 'draft-07'] as const) {
+      const out = gen(Order, 'input', target)
+      // Kept: the root's own $id (it is the document's base) and the first Address.
+      expect(out.$id).toBe('Order')
+      expect(out.properties.billing.$id).toBe('Address')
+      // Dropped: a repeat, a definition (named by its $defs key) and an $id above a local ref.
+      expect(out.properties.shipping.$id).toBeUndefined()
+      expect(Object.values(out.$defs ?? out.definitions).every((def: any) => !('$id' in def))).toBe(true)
+      expect(out.properties.wrapped.$id).toBeUndefined()
+      const check = (target === 'draft-2020-12' ? ajv2020() : ajv07()).compile(out)
+      expect(check(value), target).toBe(true)
+      expect(check({ ...value, tree: { value: 'x', children: [] } }), target).toBe(false)
+    }
   })
 })
 
