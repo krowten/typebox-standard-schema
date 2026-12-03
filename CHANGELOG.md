@@ -16,8 +16,9 @@ All notable changes to this package are documented here. The format follows
     passes is checked once, not twice. 1.3 ms → 0.4 ms.
   - Fields a projection cuts are removed in one direct walk when no `$ref`,
     union, `allOf`, `if`, `dependentSchemas` or `contains` in the schema can
-    make a second subschema apply at the same place. `Type.Read` over the
-    same array: 5.9 ms → 1.1 ms.
+    make a second subschema apply at the same place, and parts of the data
+    whose schema cuts nothing are not walked at all. `Type.Read` over the
+    same array: 5.9 ms → 0.8 ms.
   - Defaults and coercion copy the objects they change faster: 2.2 ms →
     0.9 ms with a `default` in the schema, 2.6 ms → 1.3 ms when every object
     needs a string coerced.

@@ -830,8 +830,9 @@ function stripCuts(twin: TSchema, target: TSchema, value: unknown): unknown {
 // the general walk's two root sets are both just the one node, every key a
 // node cuts goes, and everything else is followed into the child schema:
 // the same result, without the bookkeeping that costs it most of its time.
+// A subtree that cuts nothing anywhere is not entered at all.
 function stripPlain(schema: unknown, value: unknown): unknown {
-  if (!isNode(schema) || typeof value !== 'object' || value === null)
+  if (!isNode(schema) || typeof value !== 'object' || value === null || !cutsBelow(schema))
     return value
   const root = { schema } as Root
   const node = schema as Record<string, unknown>
@@ -869,6 +870,22 @@ function stripPlain(schema: unknown, value: unknown): unknown {
       define(out ??= start(index), key, next)
   }
   return out ?? value
+}
+
+// Whether a node or anything under it cuts a key. Only asked on untangled
+// trees, which have no $ref and so no cycles to guard against.
+const cutting = new WeakMap<TSchema, boolean>()
+
+function cutsBelow(schema: TSchema): boolean {
+  let found = cutting.get(schema)
+  if (found === undefined) {
+    found = excludedOf(schema).length > 0
+    eachChild(schema, (child) => {
+      found ||= isNode(child) && cutsBelow(child)
+    })
+    cutting.set(schema, found)
+  }
+  return found
 }
 
 function isUnresolved(error: unknown): error is Unresolved {
