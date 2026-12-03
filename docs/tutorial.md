@@ -17,7 +17,7 @@ This tutorial builds a small but complete API for notes, from an empty folder to
 
 It runs on [Bun](https://bun.sh) with [Hono](https://hono.dev) and Bun's built-in SQLite. The schemas and the validation work the same on Node.js with any other framework from [Framework integrations](./integrations.md); only the database, password hashing and server calls are Bun's.
 
-The finished project has six files:
+The finished project:
 
 ```text
 notes-api/
@@ -28,8 +28,12 @@ notes-api/
 │   ├── openapi.ts    the OpenAPI document
 │   ├── index.ts      starts the server
 │   └── app.test.ts   tests
-├── package.json
-└── Dockerfile
+├── Dockerfile
+├── .dockerignore
+├── .gitignore        from bun init, plus two lines
+├── package.json      from bun init
+├── bun.lock          from bun init
+└── tsconfig.json     from bun init
 ```
 
 ## 1. Create the project
@@ -43,7 +47,20 @@ rm index.ts
 bun add hono @hono/standard-validator typebox-standard-schema
 ```
 
+`bun init` writes `package.json`, `tsconfig.json`, `.gitignore` and `bun.lock`, and may add a few files of its own, such as a `README.md`, that this tutorial doesn't use. Since the code lives in `src/`, change the `"module"` field in `package.json` from `"index.ts"` to `"src/index.ts"`. Then keep the database and the compiled server out of git by adding two lines to `.gitignore`:
+
+```text
+notes.sqlite*
+notes-api
+```
+
 `@hono/standard-validator` is Hono's middleware for any [Standard Schema](https://standardschema.dev), which every schema built with this package is. Don't install `typebox` itself: it comes with this package, and you import everything from `typebox-standard-schema`.
+
+`bun init` also installs TypeScript. Check the types after each step with:
+
+```sh
+bunx tsc --noEmit
+```
 
 ## 2. Describe the data
 
@@ -102,7 +119,7 @@ The names at the bottom are the shapes the API actually uses:
 | `NotePatch` = `Type.Partial(NewNote)` | every field optional, defaults removed | the PATCH body |
 | `NoteView` = `Type.Read(Note)` | the whole note | every response with a note |
 
-A cut field is not only missing from the type: a client that sends `id` with a new user has it removed before the handler runs, and a user row that still holds a `password` is stripped before it reaches the response. See [Projections](./projections.md).
+A cut field is not only missing from the type: a client that sends `id` with a new user has it removed before the handler runs, and a user row that still holds a `password` is stripped before it reaches the response. A cut field that is present is still checked against its own schema before it is removed, so `"id": 99` is dropped silently while `"id": "abc"` is rejected with a `400`, as any wrong value would be ([why](./validation.md#pipeline)). See [Projections](./projections.md).
 
 `NotePatch` uses `Type.Partial`, which [removes defaults](./projections.md#partial-updates) as it makes fields optional. Without that, a PATCH of only the title would come back from validation with `body: ''` and `pinned: false` filled in, and would erase both.
 
@@ -262,6 +279,7 @@ import { CryptoHasher, password } from 'bun'
 import { SQLiteError } from 'bun:sqlite'
 import { Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
+import { HTTPException } from 'hono/http-exception'
 import { isValidationError, parse } from 'typebox-standard-schema'
 import { Credentials, NewNote, NewUser, NoteId, NotePatch, NoteSearch, NoteView, PublicUser } from './schemas'
 
@@ -365,8 +383,12 @@ export function createApp(store: Store) {
     return c.body(null, 204)
   })
 
-  // A response that fails its schema is a bug on our side, not the client's.
   app.onError((error, c) => {
+    // Hono's own client errors, such as a body that isn't JSON, keep their status.
+    if (error instanceof HTTPException)
+      return c.json({ error: error.message }, error.status)
+    // Anything else is a bug on our side: a response that fails its schema
+    // throws a ValidationError from parse().
     console.error(isValidationError(error) ? error.issues : error)
     return c.json({ error: 'internal error' }, 500)
   })
@@ -391,7 +413,11 @@ Each route validates its input with `sValidator(target, schema, rejectInvalid)`,
 
 Without the hook, Hono's own `400` would echo the rejected body back, the password included.
 
+A JSON body is only read when the request says `Content-Type: application/json`. Without that header Hono validates an empty object, and the answer lists every required field as missing. If a request you're sure is complete comes back like that, check the header first.
+
 **Responses.** Hono doesn't validate what you send, so every response goes through `parse` with a read schema. That removes write-only fields and checks the row against the schema. If a query ever returns something the schema doesn't allow, `parse` throws a [`ValidationError`](./validation.md#the-error-parse-throws). `app.onError` logs its issues and answers `500`, because a bad response is the server's fault, not the client's.
+
+`app.onError` sees Hono's own errors too. A body that isn't JSON at all makes Hono throw an `HTTPException` with status `400`; the handler passes its status on, so the client gets `{ "error": "Malformed JSON in request body" }` with a `400` rather than an internal error.
 
 **PATCH.** The handler loads the current note, overlays the fields the client sent, and saves the result. Because `NotePatch` has no defaults, a field the client left out is absent from `c.req.valid('json')` and keeps its stored value.
 
@@ -399,7 +425,7 @@ Without the hook, Hono's own `400` would echo the rejected body back, the passwo
 
 ## 5. Run it
 
-Create `src/index.ts`. It reads the configuration from the environment, opens the database and starts the server:
+Create `src/index.ts`. It reads the configuration from the environment, opens the database and starts the server. On `Ctrl+C`, or when Docker stops the container, it finishes the requests in flight and closes the database:
 
 ```ts
 import { serve } from 'bun'
@@ -408,17 +434,29 @@ import { createStore, openDatabase } from './db'
 
 const { DATABASE_PATH = 'notes.sqlite', PORT = '3000' } = process.env
 
-const app = createApp(createStore(openDatabase(DATABASE_PATH)))
+const db = openDatabase(DATABASE_PATH)
+const app = createApp(createStore(db))
 const server = serve({ port: Number(PORT), fetch: app.fetch })
 
 console.log(`Listening on ${server.url}`)
+
+// Finish the requests in flight and close the database on Ctrl+C or
+// `docker stop`. In a container the app runs as PID 1, which ignores
+// these signals unless it handles them.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, async () => {
+    await server.stop()
+    db.close()
+    process.exit(0)
+  })
+}
 ```
 
 ```sh
-bun src/index.ts
+bun --watch src/index.ts
 ```
 
-It listens on port 3000 and creates `notes.sqlite` in the current folder; set `PORT` and `DATABASE_PATH` to change either.
+It listens on port 3000 and creates `notes.sqlite` in the current folder; set `PORT` and `DATABASE_PATH` to change either. `--watch` restarts the server whenever a file changes, so it picks up the next steps as you write them.
 
 Try it from another terminal:
 
@@ -431,9 +469,9 @@ curl -X POST localhost:3000/users \
 curl -X POST localhost:3000/sessions \
   -H 'Content-Type: application/json' \
   -d '{"email":"ann@example.com","password":"correct horse"}'
-# {"token":"5f0c…"}
+# {"token":"0f8e6d3a-…"}
 
-TOKEN=5f0c…   # the token from the previous answer
+TOKEN=0f8e6d3a-…   # paste the token from the previous answer
 
 curl -X POST localhost:3000/notes \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -501,6 +539,16 @@ describe('users', () => {
       ['email', 'format'],
       ['password', 'minLength'],
     ])
+  })
+
+  test('a body that is not JSON is the client\'s error', async () => {
+    const response = await app.request('/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'not json',
+    })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Malformed JSON in request body' })
   })
 
   test('an email registers once', async () => {
@@ -646,7 +694,7 @@ import { openapi } from './openapi'
 app.get('/openapi.json', c => c.json(openapi))
 ```
 
-The request body of `POST /users` comes out with `password` and without `id`; the response with `id` and without `password`. The document validates as OpenAPI 3.0, and any viewer (Swagger UI, Scalar, Redoc) can render it. `Schema` types the helpers' argument as "anything with `~standard`", which every schema built with `Type` is.
+With `--watch` running, `localhost:3000/openapi.json` serves it at once. The request body of `POST /users` comes out with `password` and without `id`; the response with `id` and without `password`. The document validates as OpenAPI 3.0, and any viewer (Swagger UI, Scalar, Redoc) can render it. `Schema` types the helpers' argument as "anything with `~standard`", which every schema built with `Type` is.
 
 ## 8. Deploy
 
@@ -654,8 +702,11 @@ Bun can compile the whole app into one executable that needs nothing else on the
 
 ```sh
 bun build --compile --minify src/index.ts --outfile notes-api
-PORT=8080 DATABASE_PATH=/var/lib/notes/notes.sqlite ./notes-api
+mkdir -p data
+PORT=8080 DATABASE_PATH=data/notes.sqlite ./notes-api
 ```
+
+SQLite creates the database file but not the folder it goes in: the folder in `DATABASE_PATH` must exist and be writable by the user that runs the server.
 
 Or package it as a container. Create `Dockerfile`:
 
@@ -673,12 +724,13 @@ EXPOSE 3000
 CMD ["bun", "src/index.ts"]
 ```
 
-and `.dockerignore`:
+and `.dockerignore`, which keeps local files and the tests out of the image:
 
 ```text
 node_modules
 notes.sqlite*
 notes-api
+src/*.test.ts
 ```
 
 ```sh
@@ -686,11 +738,12 @@ docker build -t notes-api .
 docker run -p 3000:3000 -v notes-data:/data notes-api
 ```
 
-The database lives in the `notes-data` volume, so it survives a new image. Put the API behind a reverse proxy that terminates HTTPS: tokens travel in a header.
+The database lives in the `notes-data` volume, so it survives a new image. `Ctrl+C` or `docker stop` shuts the server down cleanly, thanks to the signal handling in `src/index.ts`. Put the API behind a reverse proxy that terminates HTTPS: tokens travel in a header.
 
 ## Where to go next
 
 - [Projections](./projections.md): named projections for documentation generators, and how marks work in unions and nested objects.
 - [Validation](./validation.md): every step of the pipeline, the issue format, and `parse`.
 - [Custom formats and checks](./custom-formats.md): your own string formats, and `Type.Refine` for rules that compare fields.
+- [Hono](./hono.md): more on validating Hono routes, and `hono-openapi` as an alternative to writing the OpenAPI document by hand.
 - [Framework integrations](./integrations.md): the same schemas in tRPC, Elysia, SvelteKit, TanStack Form and React Hook Form.
