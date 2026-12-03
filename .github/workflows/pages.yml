@@ -18,18 +18,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # each page's last-updated date and the sitemap's come from git history
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-        working-directory: site
+      - name: Check the docs
+        run: bun run docs:check
       - name: Build the site
-        run: bun run build
-        working-directory: site
-        env:
-          # A project site is served from /<repo-name>/.
-          BASE_PATH: /${{ github.event.repository.name }}
+        run: bun run docs:build
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: site/build
+          path: dist-docs
 
   # GitHub Pages can't be private on this plan: deploying from a private
   # repository would publish the docs while the code stays closed. The site

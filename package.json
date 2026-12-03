@@ -63,8 +63,10 @@
     "test:unit": "bun test",
     "test:dist": "bun run check:dist",
     "test:fuzz": "bun run test/fuzz/run.ts",
-    "site:dev": "bun run --cwd site dev",
-    "site:build": "bun run --cwd site build",
+    "docs:dev": "svelte-edda dev",
+    "docs:build": "svelte-edda build",
+    "docs:preview": "svelte-edda preview",
+    "docs:check": "svelte-edda check",
     "lint": "eslint",
     "lint:fix": "eslint --fix",
     "prepublishOnly": "bun run lint && bun run check && bun test && bun run build && bunx publint && grep -q \"declare module 'typebox'\" dist/index.d.mts && tsc -p test/dist-consumer/tsconfig.json"
@@ -89,6 +91,7 @@
     "eslint": "^10.13.0",
     "expect-type": "^1.4.0",
     "jiti": "^2.7.0",
+    "svelte-edda": "^0.2.0",
     "tsdown": "^0.23.3",
     "typescript": "^6.0.3"
   }

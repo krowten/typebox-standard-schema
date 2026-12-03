@@ -8,11 +8,11 @@ Issues and pull requests are both welcome. Taking part means following the
 ```sh
 bun install
 bun run test       # unit tests, the built package as a consumer sees it, the fuzzer
-bun run site:dev   # the documentation site
+bun run docs:dev   # the documentation site
 ```
 
 The library lives in `src/`, one concern per file; `src/index.ts` is the only public entry
-point. `site/` is the documentation site (SvelteKit, its own `package.json`), and
+point. `docs/` holds the documentation site's pages (Markdown, built by svelte-edda), and
 `test/dist-consumer/` compiles a consumer against the built package.
 
 ## Before you open a pull request

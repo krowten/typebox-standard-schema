@@ -44,7 +44,5 @@ TODO.md
 .claude/
 .mcp.json
 
-# docs site
-site/build
-site/.svelte-kit
-site/node_modules
+# docs site build
+dist-docs

@@ -2,7 +2,7 @@
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "typebox-standard-schema",
   "description": "Standard Schema and Standard JSON Schema for TypeBox 1.x: every schema built with Type works directly in tRPC, Hono, Elysia, TanStack Form, React Hook Form and SvelteKit, with readOnly/writeOnly projections that derive request and response schemas from one source.",
-  "folders": ["site/src/routes/(docs)"],
+  "folders": ["docs"],
   "excludeFiles": [
     "CHANGELOG.md",
     "CLAUDE.md",

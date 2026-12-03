@@ -1,8 +1,6 @@
 import antfu from '@antfu/eslint-config'
 
 export default antfu({
-  // The docs site is its own SvelteKit app with its own toolchain.
-  ignores: ['site/**'],
   rules: {
     // Prefer `type` over `interface` (interfaces are used only where TS
     // requires them, e.g. declaration merging in src/augment.ts).

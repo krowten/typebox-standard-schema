@@ -32,12 +32,20 @@ Use Bun, not Node.js/npm:
 - `bun run lint` / `bun run lint:fix` — ESLint (@antfu config)
 - `bun run build` — bundle `dist/` via tsdown (single ESM file + rolled-up
   declarations)
-- `bun run site:dev` / `bun run site:build` — the documentation site in
-  `site/` (SvelteKit + adapter-static, its own `package.json` and `bun.lock`;
-  pages are `site/src/routes/(docs)/<slug>/content.md`, titles and meta
-  descriptions in `site/src/lib/nav.ts`; `llms.txt` and `llms-full.txt` are
-  generated from the same pages at build). `.github/workflows/pages.yml`
-  builds it on every push and deploys only while the repository is public.
+- `bun run docs:dev` / `bun run docs:build` / `bun run docs:preview` /
+  `bun run docs:check` — the documentation site, built by svelte-edda from
+  plain Markdown in `docs/` (one `<slug>.md` per page; `index.md` is the
+  landing page). Sidebar order and groups, header links and site metadata are
+  in `svelte-edda.config.ts`; each page's `<title>` (`title`), sidebar name
+  (`sidebar`) and meta description (`description`) are in its frontmatter.
+  Link between pages by file (`./validation.md#pipeline`); `docs:check`
+  fails on a broken link or anchor. `docs/_public/` is copied to the site
+  root (favicon, social card), `docs/_theme/theme.css` sets the accent color.
+  The build goes to `dist-docs/` and includes search, `sitemap.xml`,
+  `llms.txt`, `llms-full.txt` and a `.md` copy of every page. Search only
+  works on a built site (`docs:build` then `docs:preview`), not in `docs:dev`.
+  `.github/workflows/pages.yml` checks and builds it on every push and
+  deploys only while the repository is public.
 
 ## Code style
 
@@ -51,7 +59,7 @@ Use Bun, not Node.js/npm:
 
 ## Docs
 
-The site in `site/` is the documentation: every export, option, behaviour
+The site built from `docs/` is the documentation: every export, option, behaviour
 and error is described there, with a page per framework integration. The
 README is what npm and GitHub show: a short landing page (what the package
 does, install, a runnable quick start, the feature list, links into the

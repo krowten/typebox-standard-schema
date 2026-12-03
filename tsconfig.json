@@ -34,5 +34,5 @@
   // test/dist-consumer is excluded for the same reason: it imports the built
   // package by name, which drags dist/index.d.mts back in. It has its own
   // tsconfig and runs under `bun run check:dist`.
-  "exclude": ["dist", "node_modules", ".scratch", "test/dist-consumer", "site"]
+  "exclude": ["dist", "node_modules", ".scratch", "test/dist-consumer", "dist-docs"]
 }
