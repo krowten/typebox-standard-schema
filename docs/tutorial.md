@@ -56,7 +56,7 @@ notes-api
 
 `@hono/standard-validator` is Hono's middleware for any [Standard Schema](https://standardschema.dev), which every schema built with this package is. Don't install `typebox` itself: it comes with this package, and you import everything from `typebox-standard-schema`.
 
-`bun init` also installs TypeScript. Check the types after each step with:
+`bun init` also installs TypeScript. From step 2 on, once `src/` has a file, check the types after each step with:
 
 ```sh
 bunx tsc --noEmit
@@ -98,6 +98,13 @@ export const NewNote = Type.Write(Note)
 export const NotePatch = Type.Partial(NewNote)
 export const NoteView = Type.Read(Note)
 
+// Project the whole page, not just its items: a new object around
+// Type.Read(Note) would be a full schema again, read as its write shape.
+export const NotePage = Type.Read(Type.Object({
+  page: Type.Integer(),
+  items: Type.Array(Note),
+}))
+
 export const NoteId = Type.Object({ id: Type.Integer({ minimum: 1 }) })
 
 export const NoteSearch = Type.Object({
@@ -118,10 +125,13 @@ The names at the bottom are the shapes the API actually uses:
 | `NewNote` = `Type.Write(Note)` | `{ title, body, pinned }` | the body of a new note: a client may leave out `body` and `pinned`, which have defaults |
 | `NotePatch` = `Type.Partial(NewNote)` | every field optional, defaults removed | the PATCH body |
 | `NoteView` = `Type.Read(Note)` | the whole note | every response with a note |
+| `NotePage` | `{ page, items }`, each item a whole note | the response of the note list |
 
 A cut field is not only missing from the type: a client that sends `id` with a new user has it removed before the handler runs, and a user row that still holds a `password` is stripped before it reaches the response. A cut field that is present is still checked against its own schema before it is removed, so `"id": 99` is dropped silently while `"id": "abc"` is rejected with a `400`, as any wrong value would be ([why](./validation.md#pipeline)). See [Projections](./projections.md).
 
 `NotePatch` uses `Type.Partial`, which [removes defaults](./projections.md#partial-updates) as it makes fields optional. Without that, a PATCH of only the title would come back from validation with `body: ''` and `pinned: false` filled in, and would erase both.
+
+`NotePage` projects the whole page with `Type.Read`, rather than putting `NoteView` inside a new `Type.Object`. A new object around a projection is a full schema again, and a full schema is read as its write shape: `Type.Object({ items: Type.Array(NoteView) })` would validate, and describe in OpenAPI, notes without their `id` and timestamps. See [Nesting projections](./projections.md#nesting-projections).
 
 `NoteSearch` describes the query string. Query values arrive as strings; validation [converts](./validation.md#pipeline) `'2'` to `2` and `'true'` to `true`, and fills in `page` and `limit` when they are absent.
 
@@ -281,7 +291,7 @@ import { Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { HTTPException } from 'hono/http-exception'
 import { isValidationError, parse } from 'typebox-standard-schema'
-import { Credentials, NewNote, NewUser, NoteId, NotePatch, NoteSearch, NoteView, PublicUser } from './schemas'
+import { Credentials, NewNote, NewUser, NoteId, NotePage, NotePatch, NoteSearch, NoteView, PublicUser } from './schemas'
 
 // Answer invalid input with the issues alone. Without a hook Hono would
 // also echo the rejected body back, password included.
@@ -343,7 +353,7 @@ export function createApp(store: Store) {
   app.get('/notes', signedIn, sValidator('query', NoteSearch, rejectInvalid), (c) => {
     const search = c.req.valid('query')
     const notes = store.searchNotes(c.get('userId'), search)
-    return c.json({ page: search.page, items: notes.map(note => parse(NoteView, note)) })
+    return c.json(parse(NotePage, { page: search.page, items: notes }))
   })
 
   app.post('/notes', signedIn, sValidator('json', NewNote, rejectInvalid), (c) => {
@@ -383,6 +393,8 @@ export function createApp(store: Store) {
     return c.body(null, 204)
   })
 
+  app.notFound(c => c.json({ error: 'not found' }, 404))
+
   app.onError((error, c) => {
     // Hono's own client errors, such as a body that isn't JSON, keep their status.
     if (error instanceof HTTPException)
@@ -416,6 +428,8 @@ Without the hook, Hono's own `400` would echo the rejected body back, the passwo
 A JSON body is only read when the request says `Content-Type: application/json`. Without that header Hono validates an empty object, and the answer lists every required field as missing. If a request you're sure is complete comes back like that, check the header first.
 
 **Responses.** Hono doesn't validate what you send, so every response goes through `parse` with a read schema. That removes write-only fields and checks the row against the schema. If a query ever returns something the schema doesn't allow, `parse` throws a [`ValidationError`](./validation.md#the-error-parse-throws). `app.onError` logs its issues and answers `500`, because a bad response is the server's fault, not the client's.
+
+The note list is checked the same way, as one `NotePage`. `app.notFound` answers an unknown path with JSON too, so every error from the API has the same `{ error }` shape.
 
 `app.onError` sees Hono's own errors too. A body that isn't JSON at all makes Hono throw an `HTTPException` with status `400`; the handler passes its status on, so the client gets `{ "error": "Malformed JSON in request body" }` with a `400` rather than an internal error.
 
@@ -588,9 +602,9 @@ describe('notes', () => {
     await send('POST', '/notes', { title: 'a', pinned: true }, token)
     await send('POST', '/notes', { title: 'b' }, token)
     const response = await send('GET', '/notes?pinned=true', undefined, token)
-    const { page, items } = await response.json() as { page: number, items: { title: string }[] }
+    const { page, items } = await response.json() as { page: number, items: unknown[] }
     expect(page).toBe(1)
-    expect(items.map(note => note.title)).toEqual(['a'])
+    expect(items).toEqual([expect.objectContaining({ id: 1, title: 'a', createdAt: expect.any(String) })])
     expect((await send('GET', '/notes?page=0', undefined, token)).status).toBe(400)
   })
 
@@ -617,7 +631,7 @@ Each schema can describe itself as JSON Schema through `~standard.jsonSchema` (s
 import type { StandardProps } from 'typebox-standard-schema'
 
 import { Type } from 'typebox-standard-schema'
-import { Credentials, NewNote, NewUser, NoteId, NotePatch, NoteSearch, NoteView, PublicUser } from './schemas'
+import { Credentials, NewNote, NewUser, NoteId, NotePage, NotePatch, NoteSearch, NoteView, PublicUser } from './schemas'
 
 // Any schema built with Type: what it needs from one is its ~standard.
 type Schema = { '~standard': StandardProps }
@@ -652,7 +666,6 @@ function parameters(where: 'query' | 'path', schema: Schema) {
   }))
 }
 
-const NotePage = Type.Object({ page: Type.Integer(), items: Type.Array(NoteView) })
 const Token = Type.Object({ token: Type.String() })
 const signedIn = [{ bearer: [] }]
 const id = parameters('path', NoteId)
@@ -708,7 +721,7 @@ PORT=8080 DATABASE_PATH=data/notes.sqlite ./notes-api
 
 SQLite creates the database file but not the folder it goes in: the folder in `DATABASE_PATH` must exist and be writable by the user that runs the server.
 
-Or package it as a container. Create `Dockerfile`:
+Or package it as a container. Stop the development server from step 5 first (`Ctrl+C`): the container publishes port 3000 too. Create `Dockerfile`:
 
 ```dockerfile
 FROM oven/bun:1
