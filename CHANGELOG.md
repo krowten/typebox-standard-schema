@@ -4,6 +4,17 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org) (0.x — minor may break).
 
+## [Unreleased]
+
+### Changed
+
+- **Faster validation, same results.** Timings below are for one
+  `~standard.validate` call on an array of 1,000 small objects (Bun 1.4).
+  - JSON-shaped input (plain objects, dense arrays, primitives) is copied
+    by hand instead of with `structuredClone`, into the same copy; anything
+    else still goes through `structuredClone` and its fallback. Data that
+    passes is checked once, not twice. 1.3 ms → 0.4 ms.
+
 ## [0.2.0] — 2026-12-03
 
 ### Added

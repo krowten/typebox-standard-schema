@@ -563,6 +563,90 @@ describe('hostile and degenerate input', () => {
   })
 })
 
+// Plain data is copied by hand rather than by structuredClone; everything
+// here is a place where a naive copy would come out different.
+describe('the copy of the input is the one structuredClone makes', () => {
+  const copyOf = (data: unknown): unknown => {
+    const result = validate(Type.Unknown(), data)
+    if (!result.success)
+      throw new Error(JSON.stringify(result.errors))
+    return result.data
+  }
+
+  test('a fresh copy all the way down, the input untouched', () => {
+    const input = { rows: [{ id: '1', tags: ['a'], author: { name: 'Ada' } }] }
+    const before = structuredClone(input)
+    const out = copyOf(input) as typeof input
+
+    expect(out).toEqual(input)
+    expect(out).not.toBe(input)
+    expect(out.rows).not.toBe(input.rows)
+    expect(out.rows[0]).not.toBe(input.rows[0])
+    expect(out.rows[0]!.tags).not.toBe(input.rows[0]!.tags)
+    expect(out.rows[0]!.author).not.toBe(input.rows[0]!.author)
+    expect(input).toEqual(before)
+  })
+
+  test('shared references stay shared, cycles stay cycles', () => {
+    const leaf = { n: 1 }
+    const shared = copyOf({ a: leaf, b: [leaf] }) as { a: object, b: object[] }
+    expect(shared.a).toBe(shared.b[0]!)
+    expect(shared.a).not.toBe(leaf)
+
+    const cyclic: { id: string, self?: unknown } = { id: 'x' }
+    cyclic.self = cyclic
+    const out = copyOf(cyclic) as typeof cyclic
+    expect(out.self).toBe(out)
+    expect(out).not.toBe(cyclic)
+  })
+
+  test('array holes and named array properties survive', () => {
+    // eslint-disable-next-line no-sparse-arrays
+    const holes = copyOf([1, , 3]) as unknown[]
+    expect(holes).toHaveLength(3)
+    expect(1 in holes).toBe(false)
+
+    // A RegExp match: an array with `index`, `input` and `groups` on it.
+    const match = 'ab'.match(/(?<x>b)/)!
+    const out = copyOf(match) as RegExpMatchArray
+    expect([...out]).toEqual(['b', 'b'])
+    expect(out.index).toBe(1)
+    expect(out.input).toBe('ab')
+    expect({ ...out.groups }).toEqual({ x: 'b' })
+  })
+
+  test('prototypes, getters and an own __proto__ key come out as structuredClone has them', () => {
+    const bare = copyOf(Object.assign(Object.create(null), { id: 'x' })) as object
+    expect(Object.getPrototypeOf(bare)).toBe(Object.prototype)
+
+    const proto = copyOf(JSON.parse('{"__proto__":{"x":1},"y":2}')) as object
+    expect(Object.hasOwn(proto, '__proto__')).toBe(true)
+    expect(Object.getPrototypeOf(proto)).toBe(Object.prototype)
+
+    const getter = copyOf({
+      get id() {
+        return 'x'
+      },
+    }) as object
+    expect(Object.getOwnPropertyDescriptor(getter, 'id')).toEqual({ value: 'x', writable: true, enumerable: true, configurable: true })
+
+    const instance = copyOf(new (class {
+      id = 'x'
+      get upper(): string {
+        return this.id.toUpperCase()
+      }
+    })()) as object
+    expect(Object.getPrototypeOf(instance)).toBe(Object.prototype)
+    expect(instance).toEqual({ id: 'x' })
+
+    const stamp = new Date('2026-01-01')
+    const dated = copyOf({ at: stamp }) as { at: Date }
+    expect(dated.at).toBeInstanceOf(Date)
+    expect(dated.at).not.toBe(stamp)
+    expect(dated.at.getTime()).toBe(stamp.getTime())
+  })
+})
+
 describe('parse', () => {
   const Entity = Type.Object({
     id: Type.Readonly(Type.String()),

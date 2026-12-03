@@ -148,6 +148,9 @@ function scan(schema: TSchema, found: Traits, seen: Set<TSchema>): void {
   eachChild(schema, child => scan(child, found, seen))
 }
 
+const objectPrototype = Object.prototype
+const arrayPrototype = Array.prototype
+
 function isDictionary(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -819,8 +822,9 @@ function isUnresolved(error: unknown): error is Unresolved {
 
 // ─── Cloning the input ───────────────────────────────────────────────────────
 // The input must be cloned before Convert (it mutates), and a validator must
-// never throw on data it was asked to judge. structuredClone is the fast path
-// but throws DataCloneError on functions, symbols and other uncloneables —
+// never throw on data it was asked to judge. Plain data is copied by hand
+// (clonePlain), the rest by structuredClone, which in turn
+// throws DataCloneError on functions, symbols and other uncloneables —
 // exactly the payloads a validator gets handed by mistake (event objects,
 // class instances with methods). The fallback reconstructs the host types
 // with hidden internal state (Date/RegExp/Map/Set/ArrayBuffer and its views)
@@ -839,11 +843,58 @@ function cloneValue(data: unknown): unknown {
   if (typeof data !== 'object' || data === null)
     return data
   try {
+    return clonePlain(data, new Map())
+  }
+  catch {}
+  try {
     return structuredClone(data)
   }
   catch {
     return cloneShape(data, new WeakMap())
   }
+}
+
+// Thrown out of clonePlain() at the first value it can't copy exactly as
+// structuredClone would; cloneValue() then starts over the general way.
+const notPlain = new Error('not plain data')
+
+// JSON-shaped data — plain objects, dense arrays, primitives — is what a
+// validator sees almost always, and copying it by hand is several times
+// faster than structuredClone. The result is the one structuredClone would
+// give: own enumerable string keys in order, getters read once, null
+// prototypes made ordinary, shared references and cycles kept as they are
+// (`seen`). Anything else — a hole or a named property on an array, a class
+// instance, a Date, an own `__proto__` key that assignment can't recreate —
+// throws, and so does data nested too deep for the recursion.
+function clonePlain(value: unknown, seen: Map<object, unknown>): unknown {
+  if (typeof value !== 'object' || value === null)
+    return value
+  const known = seen.get(value)
+  if (known !== undefined)
+    return known
+  const prototype = Object.getPrototypeOf(value)
+  if (Array.isArray(value) && prototype === arrayPrototype) {
+    const length = value.length
+    if (Object.keys(value).length !== length)
+      throw notPlain
+    // Allocated at full length up front: measurably faster than push().
+    // eslint-disable-next-line unicorn/no-new-array
+    const clone: unknown[] = new Array(length)
+    seen.set(value, clone)
+    for (let index = 0; index < length; index++)
+      clone[index] = clonePlain(value[index], seen)
+    return clone
+  }
+  if (prototype !== objectPrototype && prototype !== null)
+    throw notPlain
+  const clone: Record<string, unknown> = {}
+  seen.set(value, clone)
+  for (const key of Object.keys(value)) {
+    if (key === '__proto__')
+      throw notPlain
+    clone[key] = clonePlain((value as Record<string, unknown>)[key], seen)
+  }
+  return clone
 }
 
 function remember<T>(seen: WeakMap<object, unknown>, original: object, clone: T): T {
@@ -1011,8 +1062,9 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
     const defaulted = defaults ? applyDefaults(twin, cloned) : cloned
     // Data that already passes needs no conversion (Convert leaves valid
     // values as they are) — the common case, and Convert is the costly stage.
-    const coerced = validator.Check(defaulted) ? defaulted : convert(twin, defaulted)
-    return judge(validator, twin, target, cuts, coerced)
+    if (validator.Check(defaulted))
+      return accept(twin, target, cuts, defaulted)
+    return judge(validator, twin, target, cuts, convert(twin, defaulted))
   }
   catch (error) {
     // Ways data alone overflows typebox's natively recursive walkers: a
@@ -1045,6 +1097,11 @@ function judge(validator: Validator, twin: TSchema, target: TSchema, cuts: boole
     const errors = recursive && branches ? collectErrors(twin, value) : validator.Errors(value)
     return { issues: toIssues(errors as CompiledError[], value) }
   }
+  return accept(twin, target, cuts, value)
+}
+
+// The tail of judge() for a value the twin has already accepted.
+function accept(twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
   if (!cuts)
     return { value }
   try {
