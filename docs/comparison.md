@@ -39,7 +39,7 @@ The Standard JSON Schema column comes from the [spec's list of implementers](htt
 
 With Zod, Valibot or ArkType the library's own objects are the source of truth, and JSON Schema is generated from them when a tool asks. With TypeBox the source of truth already is JSON Schema: `JSON.stringify(User)` is the document you'd put in an OpenAPI spec, so no converter can drop a constraint on the way.
 
-The flip side is that what JSON Schema can't describe is harder to express. A refinement that compares two fields, or a transform that turns a string into a `Date`, is a one-liner in Zod. In TypeBox it's custom code, a [custom format](./custom-formats.md) or a step after validation.
+The flip side is that what JSON Schema can't describe lives outside the document. A check that compares two fields is a `Type.Refine` callback ([Refinements](./custom-formats.md#refinements)): it runs on every validation but never appears in the emitted JSON Schema. A transform that turns a string into a `Date` is a `Type.Codec`, and validation hands back the string; decoding is a separate `Value.Decode` step ([Codecs](./validation.md#codecs)). In Zod both are one-liners that run as part of parsing.
 
 ## Other ways to use TypeBox with Standard Schema
 

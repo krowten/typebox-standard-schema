@@ -22,7 +22,16 @@ bun add typebox-standard-schema
 npm install typebox-standard-schema
 ```
 
+<!-- /tabs -->
+
 typebox is a regular dependency of this package — don't install it separately, and don't import it directly: the curated export surface (`Type`, `validate`, `Value`, types) is the entire public API, and schemas built by a stray second TypeBox would miss `~standard`. TypeScript (>=5) is an optional peer dependency.
+
+## Requirements
+
+- **ES modules only.** The package ships one ESM build and no CommonJS one: use `import`, or `await import()` from CommonJS code. Bundlers (Vite, webpack, esbuild, Rollup) handle it as usual.
+- **Runtimes:** Node.js 18 or later, Bun, Deno, and current browsers. It needs `structuredClone`, which all of them have, and nothing Node-specific, so it also runs in edge runtimes and in the browser for form validation.
+- **Validators are compiled to JavaScript functions** the first time a schema validates. Where generating code is forbidden (a strict Content Security Policy without `'unsafe-eval'`, Cloudflare Workers), TypeBox detects it and interprets the schema instead: same results, slower.
+- **TypeScript 5 or later** if you use TypeScript. It is an optional peer dependency: plain JavaScript works too, without the static types.
 
 ## Usage
 

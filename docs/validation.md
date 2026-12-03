@@ -10,8 +10,8 @@ description: "Validate with TypeBox and get coerced values, applied defaults and
 
 ## Pipeline
 
-1. **Clone** — the input is cloned first; your original value is never mutated. Payloads `structuredClone` refuses (functions, symbols, class instances with methods) fall back to a structural copy — validation never throws on weird input, it reports it.
-2. **Default** — missing values — absent keys and `undefined` — with a `default` annotation are filled in before anything is converted (except through `Type.Partial` — see [Projections](./projections.md#partial-updates)).
+1. **Clone** — the input is copied first; your original value is never mutated, and the result is always a new object, never the one you passed in. The copy is what `structuredClone` would make: plain objects and arrays come back as plain objects and arrays with the same keys in the same order, a getter is read once, and shared references and cycles stay shared. `Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer` and typed arrays are copied as what they are. A class instance comes back as a plain object of its own enumerable properties, so its methods and prototype are gone. Data `structuredClone` refuses, such as a function or a symbol somewhere inside, falls back to a structural copy that passes those values through as they are: validation never throws on weird input, it reports it.
+2. **Default** — missing values — absent keys and `undefined` — with a `default` annotation are filled in before anything is converted (except through `Type.Partial` — see [Projections](./projections.md#partial-updates)). A `default` that is a function is called on every validation and its result is used, so `Type.String({ default: () => crypto.randomUUID() })` gives each record its own id. A default goes through Convert and Check like any other value, so a wrong default is reported, not trusted.
 3. **Convert** — form-friendly coercion, so values read from `FormData`, a query string or `process.env` validate without manual parsing. Pass a plain object, not the `FormData` instance itself — e.g. `Object.fromEntries(formData)`, collecting repeated keys and files yourself where your form has them. Only strings are converted, by [Ajv's `coerceTypes`](https://ajv.js.org/coercion.html) rules, and only when the result means the same thing:
 
    | To | From |
@@ -53,6 +53,20 @@ catch (error) {
 }
 ```
 
+### The error `parse` throws
+
+`ValidationError` is a plain `Error` (`instanceof Error` holds) with:
+
+- `name`: `'ValidationError'`;
+- `issues`: the same `ValidationIssue[]` `validate` returns;
+- `message`: the first three issues as `path: message`, joined by `; `, then `; +N more` when there are more, for logs. A root-level issue shows `(root)` as its path:
+
+  ```text
+  email: must match format "email"; password: must not have fewer than 8 characters
+  ```
+
+There is no class to `instanceof` against. Use `isValidationError(error)`: it checks the name and the `issues` array, so it also recognizes an error thrown in another realm (a worker, a `vm` context, an iframe). Read `issues`, not `message`, to show errors to users.
+
 ### Issue shape
 
 Errors come back as flat, form-ready issues:
@@ -66,7 +80,79 @@ type ValidationIssue = {
 }
 ```
 
-A missing-properties error is fanned out into one issue per field (with `path` pointing at each), so form libraries can attach every message to its input.
+A missing-properties error is fanned out into one issue per field (with `path` pointing at each), so form libraries can attach every message to its input: `{ keyword: 'required', params: { missingProperty: 'email' }, path: ['email'] }`.
+
+`path` holds a number where the data had an array index and a string for every object key, even one that looks like a number (`{ '42': ... }` gives `'42'`). An empty `path` means the value as a whole.
+
+`keyword` is TypeBox's keyword for the rule that failed (`type`, `required`, `minLength`, `format`, `enum`, `anyOf`, ...), with `params` as TypeBox reports them, so it is the key to map to translated messages. A few come from this package or from TypeBox extensions rather than JSON Schema:
+
+| `keyword` | When | `params` |
+| --- | --- | --- |
+| `~refine` | a [`Type.Refine`](./custom-formats.md#refinements) check returned `false` | `{ index, message }` |
+| `circular` | the data refers to itself where a union or recursive schema would follow it | `{}` |
+| `depth` | the data is nested deeper than the stack allows | `{}` |
+| `unreadable` | reading the data threw, e.g. a getter; `message` is the thrown error's | `{}` |
+| `$ref` | a `$ref` could not be resolved while removing the fields a projection cut | `{ $ref }` |
+
+`schema['~standard'].validate` returns the same issues, as `{ issues }` instead of `{ success: false, errors }`, and `{ value }` on success. It is synchronous: it never returns a Promise.
+
+## Codecs
+
+`Type.Codec` describes a value that is stored one way and used another, for example an ISO string that the application wants as a `Date`. Validation checks the stored form and returns it unchanged, and the static type says so. Decode afterwards with `Value.Decode`:
+
+```ts
+import { Type, validate, Value } from 'typebox-standard-schema'
+
+const Timestamp = Type.Codec(Type.String({ format: 'date-time' }))
+  .Decode(value => new Date(value))
+  .Encode(date => date.toISOString())
+
+const Event = Type.Object({ at: Timestamp })
+
+const result = validate(Event, { at: '2026-01-01T00:00:00Z' })
+if (result.success) {
+  result.data.at // '2026-01-01T00:00:00Z', typed as string
+  const event = Value.Decode(Event, result.data)
+  event.at // a Date
+}
+```
+
+`Value.Encode` goes the other way before you send the data out. Neither runs inside `validate`, `parse` or `~standard.validate`, so a framework that validates through Standard Schema hands you the stored form.
+
+## `Value`
+
+`Value` is TypeBox's own `typebox/value` module, re-exported so you never import `typebox` directly: `Value.Check`, `Value.Errors`, `Value.Clone`, `Value.Equal`, `Value.Diff`, `Value.Patch`, `Value.Create`, `Value.Decode`, `Value.Encode` and the rest, as documented in [TypeBox's own docs](https://github.com/sinclairzx81/typebox). It works on the schema exactly as written and knows nothing about this package's pipeline: no write projection for a full schema, no coercion, no stripping. `Value.Check(User, body)` therefore requires `User`'s `readOnly` `id`, where `validate(User, body)` would not. Use `validate` or `parse` for input, and `Value` for everything else.
+
+## Testing code that uses it
+
+Schemas are plain objects and validation is synchronous, so tests need no setup. Assert on the result object, matching issues by `path` and `keyword` rather than by `message`:
+
+```ts
+import { expect, test } from 'bun:test'
+import { Type, validate } from 'typebox-standard-schema'
+
+const User = Type.Object({
+  email: Type.String({ format: 'email' }),
+  password: Type.Writeonly(Type.String({ minLength: 8 })),
+})
+
+test('rejects a short password', () => {
+  const result = validate(User, { email: 'ann@example.com', password: '123' })
+  expect(result.success).toBe(false)
+  if (!result.success)
+    expect(result.errors).toEqual([expect.objectContaining({ path: ['password'], keyword: 'minLength' })])
+})
+
+test('a public user never carries the password', () => {
+  const result = validate(Type.Read(User), { email: 'ann@example.com', password: 'secret123' })
+  expect(result).toEqual({ success: true, data: { email: 'ann@example.com' } })
+})
+```
+
+The same code runs under Vitest or Jest with their own `expect`. Two things to keep in mind:
+
+- The first validation of a schema compiles it, so the first test that touches a schema is slower than the rest.
+- The [format registry](./custom-formats.md#the-registry) is global. A test that registers a format should call `Format.Reset()` afterwards.
 
 ### Formats
 

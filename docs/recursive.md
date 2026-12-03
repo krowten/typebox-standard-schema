@@ -19,4 +19,8 @@ const Tree = Type.Cyclic({
 type Tree = Static<typeof Tree> // { value: string, children: Tree[] } — recursive
 ```
 
+The second argument names the root definition, the type the schema as a whole describes. It is required: without it TypeBox would build a schema that accepts anything. A missing name, or one that isn't a key of the definitions, throws a `TypeError` (`Type.Cyclic needs the name of its root definition as the second argument (got undefined)`). Several definitions can refer to one another; only the root is validated against directly.
+
+Give definitions names that are unique across the schemas you nest together: two `Type.Cyclic` with the same definition name in one schema collide in TypeBox's reference resolution.
+
 `Type.Read` / `Type.Write` project `$defs` definitions too. Note: `Type.Ref` is only meaningful inside `Type.Cyclic` — there is no global registry to resolve against anywhere else.
