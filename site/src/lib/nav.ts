@@ -9,6 +9,12 @@ export type DocSlug =
 	| 'custom-formats'
 	| 'adopting'
 	| 'integrations'
+	| 'hono'
+	| 'trpc'
+	| 'elysia'
+	| 'sveltekit'
+	| 'tanstack-form'
+	| 'react-hook-form'
 	| 'json-schema'
 	| 'comparison'
 	| 'api';
@@ -87,15 +93,62 @@ export const nav: NavGroup[] = [
 		]
 	},
 	{
-		title: 'Ecosystem',
+		title: 'Frameworks',
 		items: [
 			{
-				title: 'Framework integrations',
+				title: 'All integrations',
 				slug: 'integrations',
 				headTitle: 'TypeBox with tRPC, Hono, Elysia, SvelteKit',
 				description:
 					'Use TypeBox schemas in tRPC, Hono, Elysia, oRPC, h3, SvelteKit, TanStack Form, React Hook Form, next-safe-action, T3 Env and Nuxt UI, tested.'
 			},
+			{
+				title: 'Hono',
+				slug: 'hono',
+				headTitle: 'Hono Validator with TypeBox Schemas',
+				description:
+					'Validate Hono requests with TypeBox through @hono/standard-validator: typed bodies and queries, coercion, defaults, and responses without writeOnly fields.'
+			},
+			{
+				title: 'tRPC',
+				slug: 'trpc',
+				headTitle: 'tRPC with TypeBox Schemas',
+				description:
+					'Use TypeBox schemas as tRPC input and output validators with no adapter: typed procedures, client inference, and outputs that never leak a password.'
+			},
+			{
+				title: 'Elysia',
+				slug: 'elysia',
+				headTitle: 'Elysia with TypeBox 1.x Standard Schema',
+				description:
+					'Validate Elysia bodies, queries and responses with TypeBox 1.x Standard Schema, strip writeOnly fields from responses, and get OpenAPI with no converter.'
+			},
+			{
+				title: 'SvelteKit',
+				slug: 'sveltekit',
+				headTitle: 'SvelteKit Remote Functions with TypeBox',
+				description:
+					'Validate SvelteKit remote functions (form, query, command) with TypeBox: form fields coerced from strings, issues on each field, readOnly fields blocked.'
+			},
+			{
+				title: 'TanStack Form',
+				slug: 'tanstack-form',
+				headTitle: 'TanStack Form with TypeBox Schemas',
+				description:
+					'Validate TanStack Form with a TypeBox schema through Standard Schema: field-level issues, type-checked field names, and no adapter package.'
+			},
+			{
+				title: 'React Hook Form',
+				slug: 'react-hook-form',
+				headTitle: 'React Hook Form with TypeBox Schemas',
+				description:
+					'Validate React Hook Form with TypeBox via standardSchemaResolver: coerced values, per-field errors, and typed submit data without readOnly fields.'
+			}
+		]
+	},
+	{
+		title: 'Ecosystem',
+		items: [
 			{
 				title: 'JSON Schema & OpenAPI',
 				slug: 'json-schema',

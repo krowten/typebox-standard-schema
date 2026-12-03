@@ -58,7 +58,7 @@
 }
 
 .docs-prose pre {
-	@apply my-5 overflow-x-auto rounded-lg border border-vp-divider bg-vp-bg-soft p-4 text-[13px] leading-6 dark:border-vpd-divider dark:bg-vpd-bg-soft;
+	@apply my-5 overflow-x-auto rounded-lg border border-vp-divider bg-vp-bg-soft p-4 text-[14px] leading-6 dark:border-vpd-divider dark:bg-vpd-bg-soft;
 }
 .docs-prose pre code {
 	@apply bg-transparent p-0;

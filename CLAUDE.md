@@ -51,10 +51,12 @@ Use Bun, not Node.js/npm:
 
 ## Docs
 
-The README covers the package surface and is what npm shows; the site in
-`site/` carries the longer guides (integrations, JSON Schema & OpenAPI,
-comparison). When behaviour changes, update both — several site pages started
-as README sections and repeat them.
+The site in `site/` is the documentation: every export, option, behaviour
+and error is described there, with a page per framework integration. The
+README is what npm and GitHub show: a short landing page (what the package
+does, install, a runnable quick start, the feature list, links into the
+site). When behaviour changes, update the site; update the README too when the
+change touches its quick start, feature list or links.
 
 ## Project conventions
 

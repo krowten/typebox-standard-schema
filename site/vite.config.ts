@@ -9,7 +9,7 @@ import { createHighlighter } from 'shiki';
 // one highlighter for the whole build; dual themes switch via CSS variables
 const highlighter = await createHighlighter({
 	themes: ['github-light', 'github-dark'],
-	langs: ['typescript', 'javascript', 'bash', 'json', 'html', 'css', 'yaml', 'tsx', 'vue']
+	langs: ['typescript', 'javascript', 'bash', 'json', 'html', 'css', 'yaml', 'tsx', 'vue', 'svelte']
 });
 
 // '/typebox-standard-schema' on GitHub Pages (project page), '' locally
