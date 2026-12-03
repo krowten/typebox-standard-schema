@@ -8,9 +8,21 @@ description: "Validate Hono requests with TypeBox through @hono/standard-validat
 
 Hono validates with any Standard Schema through its official middleware, `@hono/standard-validator`. A schema built with this package's `Type` goes straight in: there's no TypeBox-specific validator to install, and requests get this package's coercion, defaults and read/write projections.
 
-```bash
+<!-- tabs -->
+
+**bun**
+
+```sh
 bun add hono @hono/standard-validator typebox-standard-schema
 ```
+
+**npm**
+
+```sh
+npm install hono @hono/standard-validator typebox-standard-schema
+```
+
+<!-- /tabs -->
 
 ## A complete route
 

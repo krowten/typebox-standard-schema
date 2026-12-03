@@ -8,9 +8,21 @@ description: "Validate SvelteKit remote functions (form, query, command) with Ty
 
 SvelteKit's remote functions, `query`, `command` and `form`, validate their argument with any Standard Schema. A schema built with this package's `Type` goes in as is, and form fields, which always arrive as strings, are [coerced](./validation.md) to the types the schema asks for.
 
-```bash
+<!-- tabs -->
+
+**bun**
+
+```sh
 bun add typebox-standard-schema
 ```
+
+**npm**
+
+```sh
+npm install typebox-standard-schema
+```
+
+<!-- /tabs -->
 
 ## A form
 

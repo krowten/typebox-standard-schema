@@ -8,9 +8,21 @@ description: "Validate React Hook Form with TypeBox via standardSchemaResolver: 
 
 React Hook Form validates with any Standard Schema through `standardSchemaResolver` from `@hookform/resolvers`. A schema built with this package's `Type` goes straight in, and your submit handler receives the validated output: coerced, defaulted and stripped by the projection.
 
-```bash
+<!-- tabs -->
+
+**bun**
+
+```sh
 bun add react-hook-form @hookform/resolvers typebox-standard-schema
 ```
+
+**npm**
+
+```sh
+npm install react-hook-form @hookform/resolvers typebox-standard-schema
+```
+
+<!-- /tabs -->
 
 ## A complete form
 

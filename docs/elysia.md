@@ -8,9 +8,21 @@ description: "Validate Elysia bodies, queries and responses with TypeBox 1.x Sta
 
 Elysia accepts a Standard Schema in every validator slot (`body`, `query`, `params`, `headers`) and checks the response too. A schema built with this package's `Type` plugs in directly, and Elysia's OpenAPI plugin reads its JSON Schema without a converter.
 
-```bash
+<!-- tabs -->
+
+**bun**
+
+```sh
 bun add elysia typebox-standard-schema
 ```
+
+**npm**
+
+```sh
+npm install elysia typebox-standard-schema
+```
+
+<!-- /tabs -->
 
 ## A complete route
 

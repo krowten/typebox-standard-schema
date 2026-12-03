@@ -13,11 +13,21 @@ Read and write projections from one schema: derive input and output shapes, vali
 
 [Get started](./getting-started.md) [GitHub](https://github.com/krowten/typebox-standard-schema) [npm](https://www.npmjs.com/package/typebox-standard-schema)
 
-```bash
+<!-- tabs -->
+
+**bun**
+
+```sh
 bun add typebox-standard-schema
-# or
+```
+
+**npm**
+
+```sh
 npm install typebox-standard-schema
 ```
+
+<!-- /tabs -->
 
 ```ts
 import { Type, validate } from 'typebox-standard-schema'

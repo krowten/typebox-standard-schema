@@ -8,9 +8,17 @@ description: "Install typebox-standard-schema, build a TypeBox schema and valida
 
 ## Installation
 
-```bash
+<!-- tabs -->
+
+**bun**
+
+```sh
 bun add typebox-standard-schema
-# or
+```
+
+**npm**
+
+```sh
 npm install typebox-standard-schema
 ```
 

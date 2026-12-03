@@ -8,9 +8,21 @@ description: "Use TypeBox schemas as tRPC input and output validators with no ad
 
 tRPC accepts any Standard Schema for `.input()` and `.output()`, so a TypeBox schema built with this package's `Type` works as a validator without an adapter. The client infers its types from the same schemas.
 
-```bash
+<!-- tabs -->
+
+**bun**
+
+```sh
 bun add @trpc/server typebox-standard-schema
 ```
+
+**npm**
+
+```sh
+npm install @trpc/server typebox-standard-schema
+```
+
+<!-- /tabs -->
 
 ## A complete router
 

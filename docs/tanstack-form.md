@@ -8,9 +8,21 @@ description: "Validate TanStack Form with a TypeBox schema through Standard Sche
 
 TanStack Form takes any Standard Schema as a form validator, so a schema built with this package's `Type` validates the form without an adapter. Issues are routed to fields by their path.
 
-```bash
+<!-- tabs -->
+
+**bun**
+
+```sh
 bun add @tanstack/react-form typebox-standard-schema
 ```
+
+**npm**
+
+```sh
+npm install @tanstack/react-form typebox-standard-schema
+```
+
+<!-- /tabs -->
 
 ## A complete form
 
