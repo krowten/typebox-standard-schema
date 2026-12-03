@@ -5,7 +5,18 @@
 import type { TSchema } from '../../src/index'
 import Ajv2020 from 'ajv/dist/2020'
 
-const ajv = new Ajv2020({ strict: false })
+// Ajv keeps the code it generated for every schema it ever compiled,
+// removeSchema() or not, so one instance grows by ~5 KB per compile and a long
+// fuzz run outgrows any memory limit. A fresh instance every thousand compiles
+// keeps memory flat; one per compile would make the run eight times slower.
+let ajv = new Ajv2020({ strict: false })
+let compiles = 0
+
+function compiler(): Ajv2020 {
+  if (++compiles % 1000 === 0)
+    ajv = new Ajv2020({ strict: false })
+  return ajv
+}
 
 type Standard = { jsonSchema: Record<'input' | 'output', (options: { target: string }) => unknown> }
 
@@ -37,10 +48,11 @@ export function jsonSchemaProblems(schema: TSchema, data?: unknown): string[] {
     for (const key of tildeKeys(emitted))
       problems.push(`${io}: leaked key ${key}`)
     try {
-      const check = ajv.compile(emitted as object)
+      const instance = compiler()
+      const check = instance.compile(emitted as object)
       if (io === 'output' && data !== undefined && !check(data))
-        problems.push(`output: rejects the validated data (${ajv.errorsText(check.errors)})`)
-      ajv.removeSchema(emitted as object)
+        problems.push(`output: rejects the validated data (${instance.errorsText(check.errors)})`)
+      instance.removeSchema(emitted as object)
     }
     catch (error) {
       problems.push(`${io}: does not compile (${(error as Error).message})`)
