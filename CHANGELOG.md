@@ -20,7 +20,8 @@ All notable changes to this package are documented here. The format follows
     whose schema cuts nothing are not walked at all. `Type.Read` over the
     same array: 5.9 ms → 0.8 ms.
   - Defaults and coercion copy the objects they change faster: 2.2 ms →
-    0.9 ms with a `default` in the schema, 2.6 ms → 1.3 ms when every object
+    0.7 ms with a `default` in the schema (parts of the data with no
+    `default` below them are not walked), 2.6 ms → 1.3 ms when every object
     needs a string coerced.
 
 ### Fixed

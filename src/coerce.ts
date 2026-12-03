@@ -376,8 +376,31 @@ function entriesOf(properties: Record<string, TSchema>): [string, TSchema][] {
   return entries
 }
 
+// Whether Default can change anything under a schema: a `default` on it or
+// below it, or a $ref that may lead to one. Everything else comes back as it
+// went in, so it is not walked. A schema whose objects loop back on
+// themselves counts as "may" for the loop.
+const defaulting = new WeakMap<object, boolean>()
+
+function defaultsBelow(schema: unknown): boolean {
+  if (typeof schema !== 'object' || schema === null)
+    return false
+  let found = defaulting.get(schema)
+  if (found === undefined) {
+    defaulting.set(schema, true)
+    const node = schema as Node
+    found = 'default' in node || typeof node.$ref === 'string'
+      || Object.entries(node).some(([key, child]) => !dataKeywords.has(key) && defaultsBelow(child))
+    defaulting.set(schema, found)
+  }
+  return found
+}
+
 function defaultWith(memo: Memo): Stage {
-  const fill: Stage = memoized(memo, (schema, input, defs) => {
+  // fill() skips what walk() need not see; walk() recurses through fill().
+  let walk: Stage
+  const fill: Stage = (schema, input, defs) => defaultsBelow(schema) ? walk(schema, input, defs) : input
+  walk = memoized(memo, (schema, input, defs) => {
     const node = schema as Node
     const kind = kindOf(schema)
     const value = input === undefined && 'default' in node ? fallbackOf(schema) : input
