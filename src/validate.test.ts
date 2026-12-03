@@ -645,6 +645,15 @@ describe('the copy of the input is the one structuredClone makes', () => {
     expect(dated.at).not.toBe(stamp)
     expect(dated.at.getTime()).toBe(stamp.getTime())
   })
+
+  test('a stripped object keeps an own __proto__ key and the key order', () => {
+    const Read = Type.Read(Type.Object({ a: Type.String(), s: Type.Writeonly(Type.String()) }))
+    const out = parse(Read, JSON.parse('{"__proto__":1,"a":"x","s":"y","z":true}')) as object
+
+    expect(Object.keys(out)).toEqual(['__proto__', 'a', 'z'])
+    expect(Object.getOwnPropertyDescriptor(out, '__proto__')?.value).toBe(1)
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype)
+  })
 })
 
 describe('parse', () => {

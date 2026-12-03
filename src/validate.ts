@@ -108,14 +108,17 @@ function compiledFor(target: TSchema): Validator {
 // - `branches` — some node is a union (anyOf/oneOf). With `recursive`, error
 //   collection goes through errors.ts instead of typebox's, which explodes
 //   on deep invalid data there.
-type Traits = { recursive: boolean, cuts: boolean, defaults: boolean, branches: boolean }
+// - `tangled` — some node makes more than one schema apply at a position
+//   ($ref, a union, allOf, if, dependentSchemas, contains). Without one,
+//   strip() takes the direct path (stripPlain).
+type Traits = { recursive: boolean, cuts: boolean, defaults: boolean, branches: boolean, tangled: boolean }
 
 const traits = new WeakMap<TSchema, Traits>()
 
 function traitsOf(target: TSchema): Traits {
   let found = traits.get(target)
   if (!found) {
-    found = { recursive: false, cuts: false, defaults: false, branches: false }
+    found = { recursive: false, cuts: false, defaults: false, branches: false, tangled: false }
     scan(target, found, new Set())
     traits.set(target, found)
   }
@@ -145,6 +148,7 @@ function scan(schema: TSchema, found: Traits, seen: Set<TSchema>): void {
   found.cuts ||= excludedOf(schema).length > 0 || isNode(node.if)
   found.defaults ||= 'default' in node
   found.branches ||= Array.isArray(node.anyOf) || Array.isArray(node.oneOf)
+  found.tangled ||= typeof node.$ref === 'string' || ['anyOf', 'oneOf', 'allOf', 'if', 'dependentSchemas', 'dependencies', 'contains'].some(key => key in node)
   eachChild(schema, child => scan(child, found, seen))
 }
 
@@ -752,8 +756,13 @@ function copyOf(source: object): Record<string, unknown> {
   return copy
 }
 
+// Plain assignment where it does the same thing — on an ordinary object, for
+// any key but '__proto__' — since defineProperty is several times slower.
 function define(target: object, key: string | number, value: unknown): void {
-  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+  if (key !== '__proto__' && Object.getPrototypeOf(target) === objectPrototype)
+    (target as Record<string | number, unknown>)[key] = value
+  else
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
 // Whether `key` stays at this position: no unconditional node cuts it, and
@@ -814,6 +823,52 @@ function stripCuts(twin: TSchema, target: TSchema, value: unknown): unknown {
   const run: StripRun = { flag: modeOf(target) === 'read' ? 'writeOnly' : 'readOnly', index, checks: new Map() }
   const root: Root = { schema: twin, scope: scopeOf(run, twin, { defs: Object.create(null), base: rootBase }), raw: false, confirm: [] }
   return strip(run, value, [root], [root])
+}
+
+// strip() for a tree where exactly one schema applies at every position —
+// no $ref, union, allOf, if, dependentSchemas or contains (`tangled`). There
+// the general walk's two root sets are both just the one node, every key a
+// node cuts goes, and everything else is followed into the child schema:
+// the same result, without the bookkeeping that costs it most of its time.
+function stripPlain(schema: unknown, value: unknown): unknown {
+  if (!isNode(schema) || typeof value !== 'object' || value === null)
+    return value
+  const root = { schema } as Root
+  const node = schema as Record<string, unknown>
+  if (Array.isArray(value)) {
+    let out: unknown[] | undefined
+    value.forEach((item, index) => {
+      const child = itemOf(root, index)
+      const next = stripPlain(isNode(child) ? child : node.unevaluatedItems, item)
+      if (next !== item)
+        (out ??= value.slice())[index] = next
+    })
+    return out ?? value
+  }
+  // The copy is built key by key, without the cut ones, from the first change
+  // on — the keys before it copied as they are.
+  const source = value as Record<string, unknown>
+  const cuts = excludedOf(schema)
+  const keys = Object.keys(source)
+  let out: Record<string, unknown> | undefined
+  const start = (end: number): Record<string, unknown> => {
+    const copy = Object.create(Object.getPrototypeOf(source)) as Record<string, unknown>
+    for (let index = 0; index < end; index++)
+      define(copy, keys[index]!, source[keys[index]!])
+    return copy
+  }
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!
+    if (cuts.includes(key)) {
+      out ??= start(index)
+      continue
+    }
+    const child = childOf(root, key)
+    const next = stripPlain(isNode(child) ? child : node.unevaluatedProperties, source[key])
+    if (out || next !== source[key])
+      define(out ??= start(index), key, next)
+  }
+  return out ?? value
 }
 
 function isUnresolved(error: unknown): error is Unresolved {
@@ -1104,6 +1159,8 @@ function judge(validator: Validator, twin: TSchema, target: TSchema, cuts: boole
 function accept(twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
   if (!cuts)
     return { value }
+  if (!traitsOf(twin).tangled)
+    return { value: stripPlain(twin, value) }
   try {
     return { value: stripCuts(twin, target, value) }
   }

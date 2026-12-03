@@ -14,6 +14,10 @@ All notable changes to this package are documented here. The format follows
     by hand instead of with `structuredClone`, into the same copy; anything
     else still goes through `structuredClone` and its fallback. Data that
     passes is checked once, not twice. 1.3 ms → 0.4 ms.
+  - Fields a projection cuts are removed in one direct walk when no `$ref`,
+    union, `allOf`, `if`, `dependentSchemas` or `contains` in the schema can
+    make a second subschema apply at the same place. `Type.Read` over the
+    same array: 5.9 ms → 1.1 ms.
 
 ## [0.2.0] — 2026-12-03
 

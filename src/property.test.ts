@@ -53,3 +53,24 @@ describe('random schemas: projections cut exactly the marked fields', () => {
     }
   })
 })
+
+// A tree where one schema applies at every position takes a direct strip
+// path; wrapped in a one-branch union the same schema goes through the
+// general one. Both must hand back the same data.
+describe('random schemas: the direct strip path agrees with the general one', () => {
+  test.each(seeds)('seed %i', (seed) => {
+    const next = random(seed)
+    const model = generate(next)
+    const full = build(model)
+    const input = value(model, next)
+    const wrapped = Type.Union([full])
+    const pairs: [string, TSchema, TSchema][] = [
+      ['read', Type.Read(full), Type.Read(wrapped)],
+      ['write', Type.Write(full), Type.Write(wrapped)],
+      ['full', full, wrapped],
+      ['read of write', Type.Read(Type.Write(full)), Type.Read(Type.Write(wrapped))],
+    ]
+    for (const [mode, direct, general] of pairs)
+      expect([mode, validate(direct, input)]).toEqual([mode, validate(general, input)])
+  })
+})
