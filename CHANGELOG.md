@@ -18,6 +18,9 @@ All notable changes to this package are documented here. The format follows
     union, `allOf`, `if`, `dependentSchemas` or `contains` in the schema can
     make a second subschema apply at the same place. `Type.Read` over the
     same array: 5.9 ms → 1.1 ms.
+  - Defaults and coercion copy the objects they change faster: 2.2 ms →
+    0.9 ms with a `default` in the schema, 2.6 ms → 1.3 ms when every object
+    needs a string coerced.
 
 ## [0.2.0] — 2026-12-03
 

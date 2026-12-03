@@ -43,8 +43,13 @@ export function kindOf(schema: TSchema): unknown {
 }
 
 // A copy that can take any key — '__proto__' included — as an own property.
+// Plain assignment where it does the same thing: on an ordinary object, for
+// any key but '__proto__' (defineProperty is several times slower).
 function define(target: object, key: string | number, value: unknown): void {
-  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+  if (key !== '__proto__' && Object.getPrototypeOf(target) === Object.prototype)
+    (target as Record<string | number, unknown>)[key] = value
+  else
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
 function copyOf(source: object): Record<string, unknown> {
@@ -361,6 +366,16 @@ function fallbackOf(schema: TSchema): unknown {
   return typeof fallback === 'function' ? (fallback as () => unknown)() : structuredClone(fallback)
 }
 
+// A schema's properties, listed once rather than on every object it fills.
+const propertyEntries = new WeakMap<object, [string, TSchema][]>()
+
+function entriesOf(properties: Record<string, TSchema>): [string, TSchema][] {
+  let entries = propertyEntries.get(properties)
+  if (!entries)
+    propertyEntries.set(properties, entries = Object.entries(properties))
+  return entries
+}
+
 function defaultWith(memo: Memo): Stage {
   const fill: Stage = memoized(memo, (schema, input, defs) => {
     const node = schema as Node
@@ -399,7 +414,7 @@ function defaultWith(memo: Memo): Stage {
       const source = value as Record<string, unknown>
       const properties = isDictionary(node.properties) ? node.properties as Record<string, TSchema> : {}
       let out: Record<string, unknown> | undefined
-      for (const [key, property] of Object.entries(properties)) {
+      for (const [key, property] of entriesOf(properties)) {
         if (!isNode(property))
           continue
         const next = fill(property, source[key], defs)
