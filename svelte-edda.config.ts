@@ -21,7 +21,7 @@ export default defineConfig({
   sidebar: [
     {
       text: 'Guide',
-      items: ['introduction.md', 'getting-started.md', 'projections.md', 'composing.md', 'recursive.md', 'validation.md', 'custom-formats.md', 'adopting.md'],
+      items: ['introduction.md', 'getting-started.md', 'tutorial.md', 'projections.md', 'composing.md', 'recursive.md', 'validation.md', 'custom-formats.md', 'adopting.md'],
     },
     {
       text: 'Frameworks',

@@ -70,4 +70,4 @@ type In = StandardSchemaV1.InferInput<typeof User> // { email, password } — th
 type Out = StandardSchemaV1.InferOutput<typeof PublicUser> // { id, email } — the read shape
 ```
 
-Next: learn how [Projections](./projections.md) shape input and output, or how [Validation](./validation.md) works.
+Next: build a complete API in the [tutorial](./tutorial.md), or read how [Projections](./projections.md) shape input and output and how [Validation](./validation.md) works.

@@ -74,7 +74,7 @@ TypeBox doesn't implement Standard Schema itself. The alternatives:
 
 ## Documentation
 
-- [Getting started](https://krowten.github.io/typebox-standard-schema/getting-started/)
+- [Getting started](https://krowten.github.io/typebox-standard-schema/getting-started/), [Tutorial: a REST API](https://krowten.github.io/typebox-standard-schema/tutorial/) with Hono, SQLite, tests, OpenAPI and Docker
 - [Projections](https://krowten.github.io/typebox-standard-schema/projections/), [Composing](https://krowten.github.io/typebox-standard-schema/composing/), [Recursive schemas](https://krowten.github.io/typebox-standard-schema/recursive/)
 - [Validation](https://krowten.github.io/typebox-standard-schema/validation/): the pipeline, coercion rules, issue shape, `parse`
 - [Custom formats and checks](https://krowten.github.io/typebox-standard-schema/custom-formats/), [Adopting external schemas](https://krowten.github.io/typebox-standard-schema/adopting/) (drizzle-typebox)
