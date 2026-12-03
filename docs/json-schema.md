@@ -61,6 +61,8 @@ In an OpenAPI document generated from these, the request body has no `id` and th
 
   The rule is written as `not` + `required`, so every target can express it, OpenAPI 3.0 included. If the object already has its own `not`, the rule goes into `allOf` beside it. A closed object (`additionalProperties: false`) needs no rule and gets none. `input` stays silent: a cut key sent in is accepted and dropped, not refused.
 
+  The rule follows what validation removes beyond the object itself. In a union, a key one branch cuts is forbidden on the other branches too, unless a branch declares it (as a property, a pattern or an `additionalProperties` schema): `Type.Read(Type.Union([{ kind: 'a', secret: Writeonly }, { kind: 'b' }]))` refuses `{ kind: 'b', secret }` as well. In a `Type.Dependent`, a key the `if` marks is forbidden on `then`, and on `else` unless it declares the key.
+
 Every call builds a fresh object. Some consumers (the AI SDK is one) modify the schema they receive, and that can't reach your schema or the next caller.
 
 ## Targets

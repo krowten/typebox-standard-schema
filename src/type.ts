@@ -8,7 +8,7 @@ import type { TKeysToIndexer, TObject, TOmit, TPartial, TPick, TProperties, TReq
 import type { WithStandard } from './standard'
 import type { TComposite, TOverride, TRead, TReadonly, TReshaped, TWrite, TWriteonly } from './types'
 import OriginalType from 'typebox'
-import { carryCuts, cloneWith, modeOf, originOf, preserveProjection, projectionOf, rebuildChildren, recordOrigin, suffixIds, tag, topLevelCuts, untagged } from './projection'
+import { carryCuts, cloneWith, mergeCuts, modeOf, originOf, preserveProjection, projectionOf, rebuildChildren, recordOrigin, suffixIds, tag, topLevelCuts, untagged } from './projection'
 import { attachStandard } from './validate'
 
 // Re-attaches ~standard to every schema-shaped node reachable from `schema`,
@@ -16,13 +16,17 @@ import { attachStandard } from './validate'
 // Omit, Required, Evaluate, ...) rebuilds nodes as plain objects that never
 // pass back through our wrapped factories, so a nested node that already had
 // ~standard loses it there — attachStandard() alone only ever sees the
-// outermost result. intoBranches reaches Type.Dependent's `not`/`if` too;
-// attachStandard is idempotent, so re-visiting a shared subschema is cheap.
-function attachStandardDeep(schema: TSchema): TSchema {
+// outermost result. intoBranches reaches Type.Dependent's `not`/`if` too.
+// Each node once: a subschema shared by many parents (a DAG) would otherwise
+// be walked once per path to it.
+function attachStandardDeep(schema: TSchema, seen = new Set<TSchema>()): TSchema {
+  if (seen.has(schema))
+    return schema
+  seen.add(schema)
   attachStandard(schema)
   rebuildChildren(schema, {
     next: (child) => {
-      attachStandardDeep(child)
+      attachStandardDeep(child, seen)
       return child
     },
     intoBranches: true,
@@ -80,16 +84,25 @@ function projection(schema: TSchema, mode: 'read' | 'write', options?: Projectio
 // at any nested object's own .properties instead of recursing into it — a
 // nested object passed as a property value still validates and defaults
 // against its own full schema, per Type.Partial's shallow contract.
-function stripPropertyDefault(property: TSchema): TSchema {
+function stripPropertyDefault(property: TSchema, done = new Map<TSchema, TSchema>()): TSchema {
+  const known = done.get(property)
+  if (known)
+    return known
+  const stripped = withoutPropertyDefault(property, done)
+  done.set(property, stripped)
+  return stripped
+}
+
+function withoutPropertyDefault(property: TSchema, done: Map<TSchema, TSchema>): TSchema {
   const node = property as Record<string, any>
   const overrides: Record<string, unknown> = {}
 
   // A default hidden inside a branch (Type.Union([Type.String({ default }),
   // ...])) and a default on the union itself (Type.Union([...], { default }))
   // are independent — check both, not one instead of the other.
-  for (const key of ['anyOf', 'allOf'] as const) {
+  for (const key of ['anyOf', 'allOf', 'oneOf'] as const) {
     if (Array.isArray(node[key])) {
-      const branches = (node[key] as TSchema[]).map(stripPropertyDefault)
+      const branches = (node[key] as TSchema[]).map(branch => stripPropertyDefault(branch, done))
       if (branches.some((branch, i) => branch !== (node[key] as TSchema[])[i]))
         overrides[key] = branches
     }
@@ -109,23 +122,23 @@ function stripPropertyDefault(property: TSchema): TSchema {
 // Union([Partial(A), Partial(B)]), each branch partialled independently, not
 // a single object. stripDefaults walks into anyOf/allOf to reach every such
 // branch's own top-level properties.
-function stripDefaults(schema: TSchema): TSchema {
+function stripDefaults(schema: TSchema, done = new Map<TSchema, TSchema>()): TSchema {
   const node = schema as Record<string, any>
 
   if (node.properties) {
     const properties: Record<string, TSchema> = Object.create(null)
     let changed = false
     for (const [key, property] of Object.entries<TSchema>(node.properties)) {
-      const stripped = stripPropertyDefault(property)
+      const stripped = stripPropertyDefault(property, done)
       changed ||= stripped !== property
       properties[key] = stripped
     }
     return changed ? cloneWith(schema, { properties }) : schema
   }
 
-  for (const key of ['anyOf', 'allOf'] as const) {
+  for (const key of ['anyOf', 'allOf', 'oneOf'] as const) {
     if (Array.isArray(node[key])) {
-      const branches = (node[key] as TSchema[]).map(stripDefaults)
+      const branches = (node[key] as TSchema[]).map(branch => stripDefaults(branch, done))
       if (branches.some((branch, i) => branch !== (node[key] as TSchema[])[i]))
         return cloneWith(schema, { [key]: branches })
     }
@@ -149,11 +162,15 @@ function partialOf(schema: TSchema, options?: TSchemaOptions): TSchema {
 // one with no common origin — projections of different modes, or mixed with
 // plain schemas — is reshaped member by member, each projection through its
 // own origin, instead of letting typebox rebuild the members unmarked.
-function reshaping(factory: (schema: TSchema, ...rest: unknown[]) => TSchema, distributive = false) {
+//
+// Options passed to the reshape go on the result last, over whatever a named
+// projection's own options set again on the re-derived one.
+function reshaping(factory: (schema: TSchema, ...rest: unknown[]) => TSchema, name: string, distributive = false) {
   const reshape = (schema: TSchema, ...rest: unknown[]): TSchema => {
+    assertOwn(schema, name)
     const origin = originOf(schema)
     if (origin)
-      return carryCuts(origin.reproject(factory(origin.source, ...rest)), topLevelCuts(schema))
+      return withOptions(carryCuts(origin.reproject(factory(origin.source, ...rest)), topLevelCuts(schema)), optionsIn(rest))
     const node = schema as Record<string, unknown>
     for (const key of ['anyOf', 'allOf'] as const) {
       const members = node[key]
@@ -165,7 +182,24 @@ function reshaping(factory: (schema: TSchema, ...rest: unknown[]) => TSchema, di
   return reshape
 }
 
-const Partial = reshaping(partialOf as (schema: TSchema, ...rest: unknown[]) => TSchema, true)
+// The options argument of a reshape: its last argument, when that is a plain
+// object rather than a key list or an indexer schema.
+function optionsIn(rest: readonly unknown[]): TSchemaOptions | undefined {
+  const last = rest.at(-1)
+  return isDictionary(last) && !isSchema(last) ? last as TSchemaOptions : undefined
+}
+
+// `schema` with `options` laid over its root — and over every re-derivation
+// of it later on, so a reshape of this reshape keeps them too.
+function withOptions(schema: TSchema, options: TSchemaOptions | undefined): TSchema {
+  if (!options || !Object.keys(options).length)
+    return schema
+  const origin = originOf(schema)
+  const named = attachStandard(cloneWith(schema, options))
+  return origin ? recordOrigin(named, { ...origin, reproject: source => withOptions(origin.reproject(source), options) }) : named
+}
+
+const Partial = reshaping(partialOf as (schema: TSchema, ...rest: unknown[]) => TSchema, 'Partial', true)
 
 const custom: Record<string, unknown> = {
   Read,
@@ -175,9 +209,9 @@ const custom: Record<string, unknown> = {
   Composite,
   Override,
   Partial,
-  Required: reshaping(wrapFactory(OriginalType.Required as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema, true),
-  Pick: reshaping(wrapFactory(OriginalType.Pick as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema),
-  Omit: reshaping(wrapFactory(OriginalType.Omit as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema),
+  Required: reshaping(wrapFactory(OriginalType.Required as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema, 'Required', true),
+  Pick: reshaping(wrapFactory(OriginalType.Pick as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema, 'Pick'),
+  Omit: reshaping(wrapFactory(OriginalType.Omit as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema, 'Omit'),
   Cyclic: wrapFactory(function (this: unknown, ...args: unknown[]) {
     // Without a root name typebox builds { $defs } with no $ref: a schema that
     // accepts anything, so the marks in its definitions would cut nothing.
@@ -298,9 +332,9 @@ function rederive(result: TSchema, args: readonly unknown[], rebuild?: (args: un
     // rebuilt (Conditional/Extract picking a branch): the same JSON, minus
     // the markers. Then the projection itself is the answer — unless a plain
     // schema among the arguments has that same JSON and may be the pick.
-    const json = JSON.stringify(result)
-    const plainTwin = schemas.some(schema => !isProjection(schema) && JSON.stringify(schema) === json)
-    return plainTwin ? result : projections.find(projection => JSON.stringify(projection) === json) ?? result
+    const json = jsonOf(result)
+    const plainTwin = schemas.some(schema => !isProjection(schema) && jsonOf(schema) === json)
+    return plainTwin ? result : projections.find(projection => jsonOf(projection) === json) ?? result
   }
   // Replaying swaps each projection for its source and projects the result
   // as a whole — which is only the same thing when there is nothing else in
@@ -311,9 +345,11 @@ function rederive(result: TSchema, args: readonly unknown[], rebuild?: (args: un
   const plainContent = schemas.length !== projections.length
     || args.some(arg => isDictionary(arg) && !isSchema(arg) && Object.values(arg).some(isSchema))
   // Index of a key the projection cut: typebox already answers Never on the
-  // projection; the source would still have the key.
-  const cutIndex = name === 'Index' && Array.isArray(args[1])
-    && args[1].some(key => projections.some(projection => topLevelCuts(projection).includes(String(key))))
+  // projection; the source would still have the key. An indexer that is not
+  // a list of literal keys (Type.String(), say) may reach a cut key too.
+  const indexed = name === 'Index' ? indexedKeys(args[1]) : []
+  const cutIndex = indexed === undefined
+    || indexed.some(key => projections.some(projection => topLevelCuts(projection).includes(key)))
   if (modes.size !== 1 || origins.includes(undefined) || plainContent || cutIndex)
     return kept || cutIndex ? result : carryCuts(result, cuts)
   const mode = origins[0]!.mode
@@ -329,6 +365,28 @@ function rederive(result: TSchema, args: readonly unknown[], rebuild?: (args: un
 
 function isDictionary(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// JSON.stringify throws on a bigint (a Type.BigInt default, say).
+function jsonOf(schema: TSchema): string {
+  return JSON.stringify(schema, (_, value) => typeof value === 'bigint' ? `${value}n` : value)
+}
+
+// The keys an Index indexer names: a key list, or a literal (or a union of
+// literals) schema. undefined for anything else, which may name any key.
+function indexedKeys(indexer: unknown): string[] | undefined {
+  if (Array.isArray(indexer))
+    return indexer.map(String)
+  const node = indexer as Record<string, unknown> | undefined
+  if (!isDictionary(node))
+    return undefined
+  if ('const' in node && ['string', 'number'].includes(typeof node.const))
+    return [String(node.const)]
+  if (Array.isArray(node.anyOf)) {
+    const keys = node.anyOf.map(indexedKeys)
+    return keys.every(Boolean) ? keys.flat() as string[] : undefined
+  }
+  return undefined
 }
 
 function shadowBuilderMethods(builder: object): object {
@@ -353,9 +411,16 @@ function shadowBuilderMethods(builder: object): object {
 // typebox's Evaluate merges a property two intersection members both declare
 // into a fresh schema — dropping the readOnly/writeOnly either member put on
 // it, so a merged `credentials: Writeonly(...)` would be neither cut by a read
-// projection nor by any validation. Each merged property gets back every mark
-// its members carried, at any depth.
+// projection nor by any validation, and the keys a projected member had cut
+// below it, so a merged `profile` would let its cut `secretToken` through.
+// Each merged node gets back every mark and every cut its members carried,
+// at any depth — through the union typebox makes of an intersection with a
+// union member, too.
+//
+// A member typebox did not build would vanish from the merge without a word,
+// so it is refused, as in Composite.
 function evaluate(schema: TSchema, ...rest: unknown[]): TSchema {
+  membersOf(schema).forEach(member => assertOwn(member, 'Evaluate'))
   return remark((OriginalType.Evaluate as (...args: unknown[]) => TSchema)(schema, ...rest), membersOf(schema))
 }
 
@@ -366,15 +431,41 @@ function membersOf(schema: unknown): TSchema[] {
   return Array.isArray(node.allOf) ? node.allOf.flatMap(membersOf) : [schema as TSchema]
 }
 
+function propertiesOf(schema: TSchema): Record<string, TSchema> | undefined {
+  const properties = (schema as Record<string, unknown>).properties
+  return isDictionary(properties) ? properties as Record<string, TSchema> : undefined
+}
+
+// The alternatives of a member a branch of the distributed union can have
+// come from: those whose keys it has, and whose literal properties agree with
+// its own. More than one when nothing tells them apart — a mark any of them
+// carries then goes on the branch: cutting too much, never too little.
+function sourcesOf(member: TSchema, branch: TSchema): TSchema[] {
+  const alternatives = (member as Record<string, unknown>).anyOf
+  if (!Array.isArray(alternatives))
+    return [member]
+  const merged = propertiesOf(branch) ?? {}
+  return alternatives.flatMap(membersOf).flatMap(alternative => sourcesOf(alternative, branch)).filter((alternative) => {
+    const own = propertiesOf(alternative) ?? {}
+    return Object.entries(own).every(([key, property]) => Object.hasOwn(merged, key)
+      && (!('const' in property) || !('const' in merged[key]!) || property.const === merged[key]!.const))
+  })
+}
+
 function remark(merged: TSchema, members: readonly TSchema[]): TSchema {
-  const properties = (merged as Record<string, unknown>).properties as Record<string, TSchema> | undefined
-  if (!properties || typeof properties !== 'object' || members.length < 2)
+  const branches = (merged as Record<string, unknown>).anyOf
+  if (Array.isArray(branches) && !propertiesOf(merged) && members.some(member => Array.isArray((member as Record<string, unknown>).anyOf))) {
+    const next = branches.map(branch => remark(branch, members.flatMap(member => sourcesOf(member, branch))))
+    return next.some((branch, i) => branch !== branches[i]) ? cloneWith(merged, { anyOf: next }) : merged
+  }
+  const properties = propertiesOf(merged)
+  if (!properties || members.length < 2)
     return merged
   let changed = false
   const next: Record<string, TSchema> = Object.create(null)
   for (const [key, property] of Object.entries(properties)) {
     const sources = members
-      .map(member => ((member as Record<string, unknown>).properties as Record<string, TSchema> | undefined)?.[key])
+      .map(member => propertiesOf(member)?.[key])
       .filter((source): source is TSchema => typeof source === 'object' && source !== null)
     const marks: Record<string, unknown> = {}
     for (const flag of ['readOnly', 'writeOnly'] as const) {
@@ -387,7 +478,8 @@ function remark(merged: TSchema, members: readonly TSchema[]): TSchema {
     changed ||= rebuilt !== property
     next[key] = rebuilt
   }
-  return changed ? cloneWith(merged, { properties: next }) : merged
+  const remarked = changed ? cloneWith(merged, { properties: next }) : merged
+  return mergeCuts(remarked, members)
 }
 
 // `name` decides whether a rebuild of projections may be replayed on their
@@ -532,6 +624,10 @@ function Composite<Schemas extends TSchema[]>(schemas: [...Schemas], options?: T
 // A replacement that happens to be compatible narrows instead, and one that
 // re-declares the field drops the base's constraints on it without a word.
 // Omitting first makes all three a plain replacement.
+//
+// Like the reshapes, an override of a projection stays that projection: one
+// from Type.Read/Type.Write is the projection of the overridden source (the
+// new fields projected along), any other keeps its mode and root cuts.
 function Override<T extends TSchema, P extends TProperties>(schema: T, fields: P, options?: TSchemaOptions): TOverride<T, P> {
   // Checked before Omit: typebox's Omit hands back an empty but branded
   // object for a foreign schema, and every field of the base would vanish.
@@ -539,8 +635,12 @@ function Override<T extends TSchema, P extends TProperties>(schema: T, fields: P
   if (typeof fields !== 'object' || fields === null || Array.isArray(fields) || isSchema(fields))
     throw new TypeError('Type.Override expects a properties object as its second argument')
   Object.values(fields).forEach(field => assertOwn(field, 'Override'))
+  const origin = originOf(schema)
+  if (origin)
+    return withOptions(origin.reproject(Override(origin.source, fields)), options) as unknown as TOverride<T, P>
   const kept = Type.Omit(schema, Object.keys(fields)) as TSchema
-  return Composite([kept, Type.Object(fields) as TSchema], options) as unknown as TOverride<T, P>
+  const overridden = Composite([kept, Type.Object(fields) as TSchema], options) as TSchema
+  return (modeOf(schema) ? attachStandardDeep(preserveProjection(schema, overridden)) : overridden) as unknown as TOverride<T, P>
 }
 
 // typebox recognises its own nodes by `~kind` and quietly drops anything

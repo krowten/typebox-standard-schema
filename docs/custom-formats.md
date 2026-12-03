@@ -70,7 +70,7 @@ Without the message callback the message is `'Refine Error'`. The check runs onl
 
 The issue's `path` points at the refined schema, not at a field: `[]` for the root above, `['price']` when `PriceRange` sits under a `price` key. A form library therefore shows it as a form-level error, or on that nested object. To put it under one field, refine that field's parent and map the issue yourself.
 
-A refinement survives projections (`Type.Read(PriceRange)` still checks it) and nesting. It does not survive JSON: a function has no JSON Schema form, so `~standard.jsonSchema` leaves it out, and so does `JSON.stringify`. A client that validates against the emitted JSON Schema won't run it.
+A refinement survives projections (`Type.Read(PriceRange)` still checks it) and nesting. In a projection it still runs on the value as the full schema sees it, before anything is cut, but a field the projection cuts may be absent there: a `Type.Read` result never needs its `writeOnly` fields. A check on the full schema that reads such a field must allow for it being missing (`u => u.password === undefined || u.password.length >= 8`), or it throws, and validation does not catch an exception thrown by your own callback. It does not survive JSON: a function has no JSON Schema form, so `~standard.jsonSchema` leaves it out, and so does `JSON.stringify`. A client that validates against the emitted JSON Schema won't run it.
 
 ## Custom schema nodes
 

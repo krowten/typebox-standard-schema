@@ -1,7 +1,7 @@
-import type { Static, TComposite, TObject, TOverride } from './index'
+import type { Static, TComposite, TObject, TOverride, TSchema } from './index'
 import { describe, expect, test } from 'bun:test'
 import { expectTypeOf } from 'expect-type'
-import { adopt, Type } from './index'
+import { adopt, parse, Type, validate } from './index'
 
 type TString = ReturnType<typeof Type.String>
 
@@ -275,8 +275,93 @@ describe('composing adopted and projected schemas', () => {
     expect(json(overridden).properties.name).toEqual({ type: 'number' })
   })
 
+  test('a nested cut survives a merge with another member', () => {
+    const Profile = Type.Object({ bio: Type.String(), secretToken: Type.Writeonly(Type.String()) })
+    const User = Type.Object({ id: Type.Readonly(Type.String()), profile: Profile })
+    const Composed = Type.Composite([Type.Read(User), Type.Object({ profile: Type.Object({ avatar: Type.String() }) })])
+
+    expect(parse(Composed, { profile: { bio: 'b', avatar: 'a', secretToken: 't' } })).toEqual({ profile: { bio: 'b', avatar: 'a' } } as never)
+  })
+
+  test('marks survive an intersection typebox distributes over a union', () => {
+    const Distributed = Type.Evaluate(Type.Intersect([
+      Type.Union([
+        Type.Object({ kind: Type.Literal('a'), secret: Type.Writeonly(Type.String()) }),
+        Type.Object({ kind: Type.Literal('b'), secret: Type.String() }),
+      ]),
+      Type.Object({ secret: Type.String(), n: Type.Number() }),
+    ]))
+
+    expect(parse(Type.Read(Distributed), { kind: 'a', secret: 's', n: 1 })).toEqual({ kind: 'a', n: 1 } as never)
+    expect(parse(Type.Read(Distributed), { kind: 'b', secret: 's', n: 1 })).toEqual({ kind: 'b', secret: 's', n: 1 } as never)
+  })
+
+  test('an override of a projection validates as that projection', () => {
+    const User = Type.Object({ id: Type.Readonly(Type.String()), password: Type.Writeonly(Type.String()), name: Type.String() })
+    const Response = Type.Override(Type.Read(User), { name: Type.Number() })
+
+    expect(parse(Response, { id: '1', name: 42, password: 'p' })).toEqual({ id: '1', name: 42 } as never)
+    expectTypeOf<Static<typeof Response>>().toEqualTypeOf<{ id: string, name: number }>()
+  })
+
+  test('options given to a reshape of a named projection win', () => {
+    const idOf = (schema: object): unknown => (schema as { $id?: string }).$id
+    const User = Type.Object({ id: Type.Readonly(Type.String()), name: Type.String() })
+    const Named = Type.Read(User, { $id: 'UserOut' })
+
+    expect(idOf(Type.Partial(Named, { $id: 'UserOutPatch' }))).toBe('UserOutPatch')
+    expect(idOf(Type.Pick(Named, ['name'], { $id: 'UserName' }))).toBe('UserName')
+    expect(idOf(Type.Override(Named, { name: Type.Number() }, { $id: 'UserNumbered' }))).toBe('UserNumbered')
+  })
+
+  test('indexing a cut key through a literal schema finds nothing', () => {
+    const User = Type.Object({ name: Type.String(), password: Type.Writeonly(Type.String()) })
+
+    expect(json(Type.Index(Type.Read(User), Type.Literal('password')))).not.toEqual({ type: 'string', writeOnly: true })
+    expect(validate(Type.Index(Type.Read(User), Type.Literal('password')), 'p').success).toBe(false)
+  })
+
+  test('a reshape refuses a schema built outside this package', () => {
+    const foreign = { type: 'object', properties: { id: { type: 'string' } } }
+
+    expect(() => Type.Partial(foreign as never)).toThrow(/adopt\(\)/)
+    expect(() => Type.Pick(foreign as never, ['id'])).toThrow(/adopt\(\)/)
+  })
+
+  test('a subschema shared at every level is walked once, not once per path', () => {
+    let dag: TSchema = Type.Object({ x: Type.String(), secret: Type.Writeonly(Type.String()) })
+    for (let i = 0; i < 24; i++)
+      dag = Type.Object({ a: dag, b: dag })
+
+    const started = performance.now()
+    Type.Read(dag, { suffix: 'Out' })
+    Type.Partial(dag)
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+
+  test('Partial drops a default inside a oneOf branch too', () => {
+    const S = adopt({ type: 'object', properties: { status: { oneOf: [{ type: 'string', default: 'draft' }, { type: 'number' }] } } })
+
+    expect(parse(Type.Partial(S), {})).toEqual({} as never)
+  })
+
+  test('a bigint default does not break composing a projection', () => {
+    const S = Type.Object({ n: Type.BigInt({ default: 1n }), secret: Type.Writeonly(Type.String()) })
+
+    expect(() => Type.KeyOf(Type.Read(S))).not.toThrow()
+  })
+
   test('refuses what is not a schema at all', () => {
     expect(() => Type.Composite('nope' as never)).toThrow(TypeError)
     expect(() => Type.Override(Base, Type.Object({}) as never)).toThrow(/properties object/)
+  })
+})
+
+describe('foreign members of a merge', () => {
+  test('Evaluate refuses an intersection member built outside this package', () => {
+    const foreign = { type: 'object', properties: { id: { type: 'string' } } }
+
+    expect(() => Type.Evaluate(Type.Intersect([foreign as never, Type.Object({ x: Type.String() })]))).toThrow(/adopt\(\)/)
+    expect(Object.keys((Type.Evaluate(Type.Intersect([adopt(foreign as never), Type.Object({ x: Type.String() })])) as { properties: object }).properties)).toEqual(['id', 'x'])
   })
 })

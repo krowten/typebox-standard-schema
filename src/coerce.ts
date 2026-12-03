@@ -34,6 +34,36 @@ export function isDictionary(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+// An object whose fields the stages may fill or convert: not an array, nor a
+// Date, Map or other host object a copy of its keys would break.
+function isFields(value: unknown): value is Record<string, unknown> {
+  if (!isDictionary(value))
+    return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+const patternCache = new WeakMap<object, [RegExp, TSchema][]>()
+
+// Compiled as typebox compiles them, with the `u` flag.
+function patternsOf(node: Node): [RegExp, TSchema][] {
+  if (!isDictionary(node.patternProperties))
+    return []
+  let patterns = patternCache.get(node.patternProperties)
+  if (!patterns)
+    patternCache.set(node.patternProperties, patterns = Object.entries(node.patternProperties as Record<string, TSchema>).map(([source, schema]) => [new RegExp(source, 'u'), schema]))
+  return patterns
+}
+
+// The branches of a union: a typebox one, or the oneOf of an adopted schema.
+function branchesOf(schema: TSchema): TSchema[] | undefined {
+  const node = schema as Node
+  const kind = kindOf(schema)
+  if (kind === 'Union')
+    return (node.anyOf as TSchema[]) ?? []
+  return kind === undefined && Array.isArray(node.oneOf) ? node.oneOf as TSchema[] : undefined
+}
+
 export function isNode(value: unknown): value is TSchema {
   return typeof value === 'object' && value !== null
 }
@@ -249,13 +279,25 @@ function navigate(schema: TSchema, value: unknown, defs: Defs, child: Stage): { 
     for (const member of (node.allOf as TSchema[]) ?? []) current = child(member, current, defs)
     return { done: true, value: current }
   }
+  // Type.Dependent: the branch its `if` picks — as the value stands, or as
+  // this stage would make it — describes the value.
+  if (isNode(node.if) && (kind === 'Dependent' || kind === undefined)) {
+    const taken = check(node.if, defs, value) || check(node.if, defs, child(node.if, value, defs))
+    const branch = taken ? node.then : node.else
+    return { done: true, value: isNode(branch) ? child(branch, value, defs) : value }
+  }
   if (kind === 'Tuple') {
     if (!Array.isArray(value))
       return { done: true, value }
     const items = (node.items as TSchema[] | undefined) ?? []
+    // The rest of an adopted draft-07 tuple.
+    const rest = isNode(node.additionalItems) ? node.additionalItems : undefined
     let out: unknown[] | undefined
-    for (let index = 0; index < Math.min(items.length, value.length); index++) {
-      const next = child(items[index]!, value[index], defs)
+    for (let index = 0; index < value.length; index++) {
+      const schema = items[index] ?? rest
+      if (!schema)
+        break
+      const next = child(schema, value[index], defs)
       if (next !== value[index])
         (out ??= value.slice())[index] = next
     }
@@ -290,35 +332,38 @@ function convertWith(memo: Memo): Stage {
       return out ?? value
     }
     if (kind === 'Object' || kind === 'Record') {
-      if (!isDictionary(value))
+      if (!isFields(value))
         return value
       const properties = kind === 'Object' && isDictionary(node.properties) ? node.properties as Record<string, TSchema> : {}
-      const patterns = kind === 'Record' && isDictionary(node.patternProperties)
-        ? Object.entries(node.patternProperties as Record<string, TSchema>).map(([source, schema]) => [new RegExp(source), schema] as const)
-        : []
+      const patterns = patternsOf(node)
       const additional = isNode(node.additionalProperties) ? node.additionalProperties as TSchema : undefined
       let out: Record<string, unknown> | undefined
       for (const key of Object.keys(value)) {
-        let target: TSchema | undefined
+        // The property and every matching pattern all describe the value;
+        // additionalProperties only what neither covers.
+        const targets: TSchema[] = []
         if (Object.hasOwn(properties, key)) {
           const property = properties[key]
           if (!isNode(property) || ('~optional' in property && value[key] === undefined))
             continue
-          target = property
+          targets.push(property)
         }
-        else {
-          target = patterns.find(([pattern]) => pattern.test(key))?.[1] ?? additional
+        for (const [pattern, schema] of patterns) {
+          if (pattern.test(key))
+            targets.push(schema)
         }
-        if (!target)
-          continue
-        const next = convert(target, value[key], defs)
+        if (!targets.length && additional)
+          targets.push(additional)
+        let next = value[key]
+        for (const target of targets)
+          next = convert(target, next, defs)
         if (next !== value[key])
           define(out ??= copyOf(value), key, next)
       }
       return out ?? value
     }
-    if (kind === 'Union') {
-      const branches = (node.anyOf as TSchema[]) ?? []
+    const branches = branchesOf(schema)
+    if (branches) {
       if (branches.some(branch => check(branch, defs, value)))
         return value
       for (const branch of branches) {
@@ -331,9 +376,11 @@ function convertWith(memo: Memo): Stage {
       return value
     }
     if (typeof kind === 'string' && leafKinds.has(kind) && typeof value === 'string') {
-      return typeof node.type === 'string'
-        ? toType(node.type, value)
-        : Value.Convert(defs as Record<string, TSchema>, schema, value)
+      if (typeof node.type === 'string')
+        return toType(node.type, value)
+      // Enum and BigInt by typebox — which reads '' and '  ' as 0, unlike
+      // toType().
+      return value.trim() === '' ? value : Value.Convert(defs as Record<string, TSchema>, schema, value)
     }
     return value
   })
@@ -432,7 +479,7 @@ function defaultWith(memo: Memo): Stage {
       return out ?? value
     }
     if (kind === 'Object') {
-      if (typeof value !== 'object' || value === null)
+      if (!isFields(value))
         return value
       const source = value as Record<string, unknown>
       const properties = isDictionary(node.properties) ? node.properties as Record<string, TSchema> : {}
@@ -463,35 +510,41 @@ function defaultWith(memo: Memo): Stage {
       return out ?? value
     }
     if (kind === 'Record') {
-      if (typeof value !== 'object' || value === null)
+      if (!isFields(value))
         return value
       const source = value as Record<string, unknown>
-      const [pattern, recordValue] = Object.entries((node.patternProperties ?? {}) as Record<string, TSchema>)[0] ?? []
-      const key = pattern === undefined ? undefined : new RegExp(pattern)
+      const patterns = patternsOf(node)
       const additional = node.additionalProperties
       let out: Record<string, unknown> | undefined
       for (const name of Object.keys(source)) {
-        const matches = key?.test(name) === true
+        const matched = patterns.filter(([pattern]) => pattern.test(name)).map(([, schema]) => schema)
         // typebox only descends into record values whose schema itself
         // carries a default.
-        const target = matches ? (recordValue && 'default' in recordValue ? recordValue : undefined) : (isNode(additional) ? additional : undefined)
-        if (!target)
-          continue
-        const next = fill(target, source[name], defs)
+        const targets = matched.length ? matched.filter(schema => 'default' in schema) : isNode(additional) ? [additional] : []
+        let next = source[name]
+        for (const target of targets)
+          next = fill(target, next, defs)
         if (next !== source[name])
           define(out ??= copyOf(source), name, next)
       }
       return out ?? value
     }
-    if (kind === 'Union') {
-      for (const branch of (node.anyOf as TSchema[]) ?? []) {
+    const branches = branchesOf(schema)
+    if (branches) {
+      // The branch the value matches with its defaults — or, failing that,
+      // once its strings are converted too: Convert comes after Default, and
+      // a form posting { kind: 'a', count: '42' } still means branch 'a'.
+      const filled: [TSchema, unknown][] = []
+      for (const branch of branches) {
         if (ruledOut(branch, defs, value))
           continue
         const candidate = fill(branch, value, defs)
         if (check(branch, defs, candidate))
           return candidate
+        filled.push([branch, candidate])
       }
-      return value
+      const converting = convertWith(new Map())
+      return filled.find(([branch, candidate]) => check(branch, defs, converting(branch, candidate, defs)))?.[1] ?? value
     }
     return value
   })

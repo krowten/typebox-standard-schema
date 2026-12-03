@@ -18,14 +18,17 @@ point. `docs/` holds the documentation site's pages (Markdown, built by svelte-e
 ## Before you open a pull request
 
 ```sh
-bun run lint
+CI=true bun run lint
 bun run check
 bun run test
+bun run docs:check   # when you changed docs/
 ```
 
-`bun run test` runs three stages: `test:unit` (fast, deterministic, what CI runs),
-`test:dist` (rebuilds `dist/` and type-checks a consumer against it) and `test:fuzz`
-(random schemas from a fresh seed; replay a failure with `--seed`).
+`CI=true` makes the lint run every rule, as CI does; some are off in an editor session.
+`bun run test` runs three stages: `test:unit` (fast and deterministic), `test:dist`
+(rebuilds `dist/` and type-checks a consumer against it) and `test:fuzz` (random schemas
+from a fresh seed; replay a failure with `--seed`). CI runs lint, the type check,
+`test:unit`, the build, `publint` and the consumer check, but not the fuzzer.
 
 ## House rules
 

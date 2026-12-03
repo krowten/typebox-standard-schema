@@ -65,9 +65,9 @@ tRPC puts only the first issue's message on the wire. To send every issue with i
 const t = initTRPC.create({
   errorFormatter: ({ shape, error }) => ({
     ...shape,
-    data: { ...shape.data, issues: (error.cause as { issues?: unknown } | undefined)?.issues },
+    data: { ...shape.data, issues: error.code === 'BAD_REQUEST' ? (error.cause as { issues?: unknown } | undefined)?.issues : undefined },
   }),
 })
 ```
 
-Each issue carries `message`, `keyword`, `params` and `path`; see [Validation](./validation.md#errors) for the full shape.
+Each issue carries `message`, `keyword`, `params` and `path`; see [Issue shape](./validation.md#issue-shape) for the full shape. The check on `BAD_REQUEST` keeps the `issues` of an error your own code threw from reaching the client.

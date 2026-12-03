@@ -13,9 +13,10 @@
   ],
   "rules": [
     "Import Type, validate and everything else from 'typebox-standard-schema', never from 'typebox' or '@sinclair/typebox': schemas built by another TypeBox copy have no ~standard.",
-    "The package brings TypeBox 1.x as its own dependency; don't install typebox separately. A schema built elsewhere (for example by drizzle-typebox on @sinclair/typebox 0.34) is brought in with adopt(schema).",
+    "The package brings TypeBox 1.x as its own dependency; don't install typebox separately. A schema built elsewhere (for example by drizzle-orm/typebox, or drizzle-typebox on @sinclair/typebox 0.34) is brought in with adopt(schema) before it goes into Type.Composite, Type.Pick, Type.Partial or another operator.",
     "Every schema built with Type is a Standard Schema: pass it straight to tRPC, Hono, TanStack Form and the like, with no adapter or compile step.",
     "Mark fields with Type.Readonly / Type.Writeonly and derive the request and response schemas with Type.Write(schema) / Type.Read(schema).",
+    "Project the outermost schema: Type.Read(Type.Object({ items: Type.Array(User) })), not Type.Object({ items: Type.Array(Type.Read(User)) }). A schema built around a projection is a new full schema, validated and described as its write shape, which cuts the readOnly fields again.",
     "Recursive types use Type.Cyclic; compose schemas by nesting the schema objects, not with $ref or a registry.",
     "validate() converts strings only, by Ajv's coerceTypes rules (numeric strings, 'true'/'false', '' for null, a lone string for an array), applies defaults, and never mutates its input.",
     "For JSON Schema or OpenAPI use schema['~standard'].jsonSchema.input({ target }) or .output({ target }) with 'draft-2020-12', 'draft-07' or 'openapi-3.0'."

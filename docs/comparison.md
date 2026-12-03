@@ -1,4 +1,5 @@
 ---
+title: "TypeBox vs Zod, Valibot and ArkType"
 sidebar: "TypeBox vs Zod"
 description: "TypeBox vs Zod, Valibot and ArkType once every library speaks Standard Schema: JSON Schema output, projections, ecosystem fit and when to pick which."
 ---
@@ -37,7 +38,7 @@ The Standard JSON Schema column comes from the [spec's list of implementers](htt
 
 ## What JSON Schema first means in practice
 
-With Zod, Valibot or ArkType the library's own objects are the source of truth, and JSON Schema is generated from them when a tool asks. With TypeBox the source of truth already is JSON Schema: `JSON.stringify(User)` is the document you'd put in an OpenAPI spec, so no converter can drop a constraint on the way.
+With Zod, Valibot or ArkType the library's own objects are the source of truth, and JSON Schema is generated from them when a tool asks. With TypeBox the source of truth already is JSON Schema: `JSON.stringify(User)` already is that document, every constraint in place, so no converter can drop one on the way. What `~standard.jsonSchema.input()` / `output()` add on top is the per-direction view: the projection for requests or responses, definitions hoisted for the target, and the OpenAPI 3.0 dialect ([JSON Schema](./json-schema.md)).
 
 The flip side is that what JSON Schema can't describe lives outside the document. A check that compares two fields is a `Type.Refine` callback ([Refinements](./custom-formats.md#refinements)): it runs on every validation but never appears in the emitted JSON Schema. A transform that turns a string into a `Date` is a `Type.Codec`, and validation hands back the string; decoding is a separate `Value.Decode` step ([Codecs](./validation.md#codecs)). In Zod both are one-liners that run as part of parsing.
 

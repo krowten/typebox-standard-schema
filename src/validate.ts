@@ -149,6 +149,8 @@ function scan(schema: TSchema, found: Traits, seen: Set<TSchema>): void {
   found.defaults ||= 'default' in node
   found.branches ||= Array.isArray(node.anyOf) || Array.isArray(node.oneOf)
   found.tangled ||= typeof node.$ref === 'string' || ['anyOf', 'oneOf', 'allOf', 'if', 'dependentSchemas', 'dependencies', 'contains'].some(key => key in node)
+    // A key both a property and a pattern (or two patterns) cover gets both.
+    || (isDictionary(node.patternProperties) && (isDictionary(node.properties) || Object.keys(node.patternProperties).length > 1))
   eachChild(schema, child => scan(child, found, seen))
 }
 
@@ -180,18 +182,22 @@ function twinOf(target: TSchema): TSchema {
 // Definitions a $ref under some oneOf points at: those are matched as oneOf
 // branches too, so their twins get the exclusive placeholders as well. Found
 // by name ($defs/definitions keys, plain or as a "#/$defs/..." pointer) —
-// the forms a definition is reached by in practice.
+// the forms a definition is reached by in practice. A node is walked once
+// outside any oneOf and once more under one, since a shared subschema can sit
+// in both places; and what a target refers to is matched as part of that
+// branch too, so targets are followed until no new one turns up.
 function oneOfTargets(target: TSchema): Set<TSchema> {
   const names = new Set<string>()
   const definitions: [string, TSchema][] = []
-  const seen = new Set<TSchema>()
+  const seen = [new Set<TSchema>(), new Set<TSchema>()]
   const walk = (schema: TSchema, underOneOf: boolean): void => {
-    if (!isNode(schema) || seen.has(schema))
+    const visited = seen[Number(underOneOf)]!
+    if (!isNode(schema) || visited.has(schema))
       return
-    seen.add(schema)
+    visited.add(schema)
     const node = schema as Record<string, unknown>
     if (underOneOf && typeof node.$ref === 'string')
-      names.add(node.$ref.replace(/^#\/(?:\$defs|definitions)\//, ''))
+      names.add(node.$ref.replace(/^#\/(?:\$defs|definitions)\//, '').replace(/~1/g, '/').replace(/~0/g, '~'))
     for (const key of ['$defs', 'definitions'] as const) {
       if (isDictionary(node[key]))
         Object.entries(node[key] as Record<string, TSchema>).forEach(entry => definitions.push(entry))
@@ -200,7 +206,18 @@ function oneOfTargets(target: TSchema): Set<TSchema> {
     eachChild(schema, child => walk(child, underOneOf || (Array.isArray(oneOf) && oneOf.includes(child))))
   }
   walk(target, false)
-  return new Set(definitions.filter(([name]) => names.has(name)).map(([, def]) => def))
+  const targets = new Set<TSchema>()
+  for (let found = 1; found;) {
+    found = 0
+    for (const [name, definition] of definitions) {
+      if (names.has(name) && !targets.has(definition)) {
+        targets.add(definition)
+        walk(definition, true)
+        found++
+      }
+    }
+  }
+  return targets
 }
 
 // Memoized per node within one pass, like project(): a shared subschema
@@ -259,7 +276,13 @@ function twinNode(schema: TSchema, pass: TwinPass, exclusive: boolean): TSchema 
       // projection already took it out) — no Optional() wrapper, which would
       // stop Default from reaching defaults inside the cut value. No recorded
       // schema (cuts carried onto a rebuilt root): anything.
-      const placeholder = cut ? toTwin(cut.schema, pass, exclusive) : OriginalType.Optional(OriginalType.Unknown())
+      // Its own default goes, outside a oneOf: an absent cut key must stay
+      // absent — filled in, it would only be removed again (a default
+      // function run for nothing), or worse, make the value match a sibling
+      // branch where the key is an ordinary field and come back in the
+      // result. Under a oneOf the key stays required, so the default stays
+      // for it to match as the full schema does.
+      const placeholder = cut ? withoutOwnDefault(toTwin(cut.schema, pass, exclusive), exclusive) : OriginalType.Optional(OriginalType.Unknown())
       entries.splice(cut ? Math.min(cut.index, entries.length) : entries.length, 0, [key, placeholder])
       if (exclusive && cut?.required)
         required.add(key)
@@ -273,6 +296,14 @@ function twinNode(schema: TSchema, pass: TwinPass, exclusive: boolean): TSchema 
   return Object.keys(overrides).length ? cloneWith(schema, overrides) : schema
 }
 
+function withoutOwnDefault(schema: TSchema, keep: boolean): TSchema {
+  if (keep || !isNode(schema) || !('default' in schema))
+    return schema
+  const copy = cloneWith(schema, {}) as Record<string, unknown>
+  delete copy.default
+  return copy as TSchema
+}
+
 // ─── strip: removing what a projection cut ───────────────────────────────────
 // Runs only on data the twin already accepted — so every node that applies
 // to a position (see below) is one the value there satisfies. At each
@@ -284,17 +315,23 @@ function twinNode(schema: TSchema, pass: TwinPass, exclusive: boolean): TSchema 
 // - the nodes that DO apply to this value — union branches it matches, the
 //   branch its `if` picks, and that `if`.
 //
-// A key is removed when a node that applies unconditionally cuts it — the
-// root, an allOf member, a $ref target, dependentSchemas for a present key,
-// the Dependent branch taken, the `if` that matched: all of them describe
-// this value whatever else does. A key cut only inside union branches goes
-// too, unless a node from a different branch (or from no branch at all)
-// declares it outright — an uncut property, or a key its patternProperties
-// or additionalProperties schema covers — and really applies. So a variant
-// that merely tolerates extra keys never echoes back another variant's
-// writeOnly field, a Record beside the cutting member inside the same branch
-// rescues nothing, and Type.Union([{ id: Readonly }, { id: String, extra }])
-// keeps `id` for a value that is the second variant.
+// Every node carries the path of choices it was reached through: each union
+// branch, each side of a Dependent (`if` and `then` count as one side) and
+// each `contains`, at every level above it. A key is removed when a node
+// that really applies cuts it, unless a node on an ALTERNATIVE path declares
+// it outright — an uncut property, or a key its patternProperties or
+// additionalProperties schema covers — and really applies too: one that
+// took a different branch of a union both paths went through. Anything else
+// that applies alongside the cutter (the root, an allOf member, a $ref
+// target, dependentSchemas for a present key, the Dependent branch taken,
+// the `if` that matched, a node nested inside the cutter's own branch)
+// describes the same value and rescues nothing. A key cut only by a branch
+// the value does not match goes as well, unless some applying node outside
+// that branch declares it. So a variant that merely tolerates extra keys
+// never echoes back another variant's writeOnly field, a Record beside the
+// cutting member rescues nothing at any depth of nesting, and
+// Type.Union([{ id: Readonly }, { id: String, extra }]) keeps `id` for a value
+// that is the second variant.
 //
 // "Really applies" is the one question that needs a Check of a branch
 // against the value, and it is asked lazily — only when a declaration could
@@ -311,12 +348,16 @@ function twinNode(schema: TSchema, pass: TwinPass, exclusive: boolean): TSchema 
 type Flag = 'readOnly' | 'writeOnly'
 type Defs = Readonly<Record<string, TSchema>>
 type Scope = { defs: Defs, base: string }
-// `branch` is the union branch (or `contains`) a root was reached through —
-// undefined for a root that applies unconditionally. `confirm` lists the
-// "does this branch really match" checks its applicability still rests on:
-// run lazily, only when the answer can change what gets removed.
-// `flags` (raw roots only): which marks count as cut inside that `if`.
-type Root = { schema: TSchema, scope: Scope, raw: boolean, branch?: object, confirm: readonly (() => boolean)[], flags?: readonly Flag[] }
+// `path` lists the choices a root was reached through, outermost first: `at`
+// the union, Dependent or `contains` node, `branch` the side taken there —
+// empty for a root that applies unconditionally. Kept across nesting levels:
+// a choice made above a property still separates what is below it.
+// `confirm` lists the "does this branch really match" checks its
+// applicability still rests on: run lazily, only when the answer can change
+// what gets removed. `flags` (raw roots only): which marks count as cut
+// inside that `if`.
+type Choice = { at: object, branch: object }
+type Root = { schema: TSchema, scope: Scope, raw: boolean, path: readonly Choice[], confirm: readonly (() => boolean)[], flags?: readonly Flag[] }
 type Index = {
   scopes: WeakMap<object, Scope>
   resources: Map<string, TSchema>
@@ -483,9 +524,11 @@ function collectFreeRefs(schema: TSchema, bound: ReadonlySet<string>, seen: Set<
   seen.add(schema)
   const node = schema as Record<string, unknown>
   let names = bound
+  // A definition is bound by its name (Type.Cyclic) and by the pointer a
+  // hand-written schema spells it with.
   for (const key of ['$defs', 'definitions'] as const) {
     if (isDictionary(node[key]))
-      names = new Set([...names, ...Object.keys(node[key] as object)])
+      names = new Set([...names, ...Object.keys(node[key] as object).flatMap(name => [name, `#/${key}/${name.replace(/~/g, '~0').replace(/\//g, '~1')}`])])
   }
   if (typeof node.$ref === 'string' && !names.has(node.$ref))
     out.add(node.$ref)
@@ -575,19 +618,65 @@ function ruledOut(run: StripRun, schema: TSchema, scope: Scope, value: unknown, 
   return false
 }
 
+// The path with one more choice — unless the walk already made that choice
+// on the way here: a recursive union reached again at the same position
+// (anyOf: [..., { $ref: self }]) is the same choice, not a deeper one.
+function through(path: readonly Choice[], at: object, branch: object): readonly Choice[] {
+  return path.some(choice => choice.at === at && choice.branch === branch) ? path : [...path, { at, branch }]
+}
+
+// Same choices in the same order: the same node reached the same way.
+function samePath(a: readonly Choice[], b: readonly Choice[]): boolean {
+  return a.length === b.length && a.every((choice, i) => choice.at === b[i]!.at && choice.branch === b[i]!.branch)
+}
+
+// `inner` lies inside every choice `outer` made: `outer`'s path is a prefix
+// of it. Then whenever `inner` applies, so does `outer`.
+function within(inner: readonly Choice[], outer: readonly Choice[]): boolean {
+  return outer.length <= inner.length && outer.every((choice, i) => choice.at === inner[i]!.at && choice.branch === inner[i]!.branch)
+}
+
+// Two paths that took different branches of the same union (or opposite
+// sides of the same Dependent) — never both the reading of one value unless
+// the value matches both.
+function alternative(a: readonly Choice[], b: readonly Choice[]): boolean {
+  const length = Math.min(a.length, b.length)
+  for (let i = 0; i < length; i++) {
+    if (a[i]!.at !== b[i]!.at)
+      return false
+    if (a[i]!.branch !== b[i]!.branch)
+      return true
+  }
+  return false
+}
+
+const ids = new WeakMap<object, number>()
+let nextId = 0
+
+function idOf(node: object): number {
+  let id = ids.get(node)
+  if (id === undefined)
+    ids.set(node, id = nextId++)
+  return id
+}
+
+function pathKey(root: Root): string {
+  return `${Number(root.raw)}:${root.path.map(choice => `${idOf(choice.at)}.${idOf(choice.branch)}`).join(',')}`
+}
+
 function expand(run: StripRun, roots: Root[], value: unknown, taken: boolean): Root[] {
   const out: Root[] = []
-  const seen = new Map<TSchema, Set<object | undefined>[]>()
+  const seen = new Map<TSchema, Set<string>>()
   const visit = (root: Root): void => {
     const node = root.schema as Record<string, unknown>
     if (!isNode(node))
       return
-    const marks = seen.get(root.schema) ?? [new Set(), new Set()]
-    seen.set(root.schema, marks)
-    const visited = marks[Number(root.raw)]!
-    if (visited.has(root.branch))
+    const visited = seen.get(root.schema) ?? new Set()
+    seen.set(root.schema, visited)
+    const key = pathKey(root)
+    if (visited.has(key))
       return
-    visited.add(root.branch)
+    visited.add(key)
     out.push(root)
     const next = (schema: unknown, change: Partial<Root> = {}): void => {
       if (isNode(schema))
@@ -617,7 +706,7 @@ function expand(run: StripRun, roots: Root[], value: unknown, taken: boolean): R
         continue
       const branches = (node[key] as unknown[]).filter(isNode)
       if (!taken) {
-        branches.forEach(branch => next(branch, { branch }))
+        branches.forEach(branch => next(branch, { path: through(root.path, node, branch) }))
         continue
       }
       // Every node visited here applies to the value, so one of its branches
@@ -627,24 +716,27 @@ function expand(run: StripRun, roots: Root[], value: unknown, taken: boolean): R
       for (const branch of candidates) {
         const candidate: Root = { ...root, schema: branch, scope: scopeOf(run, branch, root.scope) }
         const confirm = candidates.length === 1 ? root.confirm : [...root.confirm, once(() => matches(run, candidate, value))]
-        next(branch, { branch, confirm })
+        next(branch, { path: through(root.path, node, branch), confirm })
       }
     }
     if (isNode(node.if)) {
       const flags = ifFlagsOf(root.schema) ?? [run.flag]
-      // In the "could apply" set the `if` is a branch of its own: when it
-      // didn't match, a declaration in the `else` taken may keep the key.
+      // The `if` and the `then` it selects are one side, the `else` the
+      // other: when the `if` didn't match, a declaration in the `else` taken
+      // may keep a key the `if` marks; when it did, nothing on that side can.
+      const matched = through(root.path, node, node.if)
+      const otherwise = isNode(node.else) ? through(root.path, node, node.else) : root.path
       if (!taken) {
-        next(node.if, { raw: true, flags, branch: node.if as object })
-        next(node.then, { branch: node.then as object })
-        next(node.else, { branch: node.else as object })
+        next(node.if, { raw: true, flags, path: matched })
+        next(node.then, { path: matched })
+        next(node.else, { path: otherwise })
       }
       else if (matches(run, { ...root, schema: node.if, scope: scopeOf(run, node.if, root.scope), raw: true }, value)) {
-        next(node.if, { raw: true, flags })
-        next(node.then)
+        next(node.if, { raw: true, flags, path: matched })
+        next(node.then, { path: matched })
       }
       else {
-        next(node.else)
+        next(node.else, { path: otherwise })
       }
     }
   }
@@ -681,18 +773,24 @@ function patternsOf(root: Root): [RegExp, unknown][] {
   return patterns
 }
 
-// The subschema a node holds for `key`: its property, a matching pattern, or
-// its additionalProperties schema. unevaluatedProperties is not among them —
-// it only covers keys nothing else at this position evaluated (children()).
-function childOf(root: Root, key: string): unknown {
+// The subschemas a node holds for `key`, all of which apply to its value at
+// once: its property and every matching pattern — or, when neither covers
+// the key, its additionalProperties schema. unevaluatedProperties is not
+// among them — it only covers keys nothing else at this position evaluated
+// (children()).
+function childrenOf(root: Root, key: string): unknown[] {
+  const found: unknown[] = []
   const properties = propertiesOf(root)
   if (properties && Object.hasOwn(properties, key))
-    return properties[key]
-  const pattern = patternsOf(root).find(([regexp]) => regexp.test(key))
-  if (pattern)
-    return pattern[1]
+    found.push(properties[key])
+  for (const [regexp, schema] of patternsOf(root)) {
+    if (regexp.test(key))
+      found.push(schema)
+  }
   const node = root.schema as Record<string, unknown>
-  return isNode(node.additionalProperties) ? node.additionalProperties : undefined
+  if (!found.length && isNode(node.additionalProperties))
+    found.push(node.additionalProperties)
+  return found
 }
 
 // An `if` describes nothing — it is a condition — so a raw node never
@@ -703,26 +801,27 @@ function declares(root: Root, key: string): boolean {
   const properties = propertiesOf(root)
   if (properties && Object.hasOwn(properties, key))
     return !excludedOf(root.schema).includes(key)
-  return childOf(root, key) !== undefined
+  return childrenOf(root, key).some(isNode)
 }
 
-function itemOf(root: Root, index: number): unknown {
+function itemOf(root: Root, index: number): unknown[] {
   const node = root.schema as Record<string, unknown>
   const positional = Array.isArray(node.prefixItems) ? node.prefixItems : Array.isArray(node.items) ? node.items : undefined
   if (positional && index < positional.length)
-    return positional[index]
+    return [positional[index]]
   const rest = Array.isArray(node.prefixItems) ? node.items : Array.isArray(node.items) ? node.additionalItems : node.items
-  return isNode(rest) ? rest : undefined
+  return isNode(rest) ? [rest] : []
 }
 
 // Child roots for one key or index. unevaluatedProperties/unevaluatedItems
 // join only where no node at this position evaluated the element otherwise.
-function children(run: StripRun, roots: Root[], pick: (root: Root) => unknown, unevaluated: 'unevaluatedProperties' | 'unevaluatedItems'): Root[] {
+function children(run: StripRun, roots: Root[], pick: (root: Root) => unknown[], unevaluated: 'unevaluatedProperties' | 'unevaluatedItems'): Root[] {
   const out: Root[] = []
   for (const root of roots) {
-    const child = pick(root)
-    if (isNode(child))
-      out.push({ ...root, schema: child, scope: scopeOf(run, child, root.scope) })
+    for (const child of pick(root)) {
+      if (isNode(child))
+        out.push({ ...root, schema: child, scope: scopeOf(run, child, root.scope) })
+    }
   }
   if (out.length)
     return out
@@ -742,7 +841,7 @@ function containsRoots(run: StripRun, roots: Root[], item: unknown): Root[] {
     const contains = (root.schema as Record<string, unknown>).contains
     if (!isNode(contains))
       continue
-    const candidate: Root = { ...root, schema: contains, scope: scopeOf(run, contains, root.scope), branch: contains }
+    const candidate: Root = { ...root, schema: contains, scope: scopeOf(run, contains, root.scope), path: through(root.path, contains, contains) }
     out.push({ ...candidate, confirm: [...root.confirm, once(() => matches(run, candidate, item))] })
   }
   return out
@@ -765,18 +864,25 @@ function define(target: object, key: string | number, value: unknown): void {
     Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
-// Whether `key` stays at this position: no unconditional node cuts it, and
-// every branch that cuts it is outweighed by a node from another branch (or
-// none) that declares it and does apply — the only place a deferred
-// branch check ever runs.
+// Whether `key` stays at this position: every node that cuts it is
+// outweighed by one that declares it and really applies — on an alternative
+// path when the cutter really applies too, anywhere outside the cutter's own
+// branch when it doesn't. The only place a deferred branch check ever runs,
+// and only once some declaration could make a difference.
 function keeps(run: StripRun, all: Root[], applicable: Root[], key: string): boolean {
-  if (applicable.some(root => root.branch === undefined && cutsOf(run, root).includes(key)))
-    return false
   const cutters = all.filter(root => cutsOf(run, root).includes(key))
   if (!cutters.length)
     return true
-  const branches = new Set(cutters.map(root => root.branch))
-  return applicable.some(root => !branches.has(root.branch) && declares(root, key) && root.confirm.every(check => check()))
+  const declarers = applicable.filter(root => declares(root, key))
+  const confirmed = (root: Root): boolean => root.confirm.every(check => check())
+  return cutters.every((cutter) => {
+    const outside = declarers.filter(root => !within(root.path, cutter.path))
+    if (!outside.length)
+      return false
+    const live = applicable.find(root => root.raw === cutter.raw && root.schema === cutter.schema && samePath(root.path, cutter.path))
+    const rescuers = live && confirmed(live) ? outside.filter(root => alternative(root.path, cutter.path)) : outside
+    return rescuers.some(confirmed)
+  })
 }
 
 function strip(run: StripRun, value: unknown, every: Root[], taken: Root[]): unknown {
@@ -811,7 +917,7 @@ function strip(run: StripRun, value: unknown, every: Root[], taken: Root[]): unk
     // A node that cuts `key` has nothing to say about what is under it — in
     // its reading the key is gone — so it adds no applicable children there.
     const below = applicable.filter(root => !cutsOf(run, root).includes(key))
-    const next = strip(run, source[key], children(run, all, root => childOf(root, key), 'unevaluatedProperties'), children(run, below, root => childOf(root, key), 'unevaluatedProperties'))
+    const next = strip(run, source[key], children(run, all, root => childrenOf(root, key), 'unevaluatedProperties'), children(run, below, root => childrenOf(root, key), 'unevaluatedProperties'))
     if (next !== source[key])
       define(out ??= copyOf(source), key, next)
   }
@@ -821,7 +927,7 @@ function strip(run: StripRun, value: unknown, every: Root[], taken: Root[]): unk
 function stripCuts(twin: TSchema, target: TSchema, value: unknown): unknown {
   const index = indexOf(twin)
   const run: StripRun = { flag: modeOf(target) === 'read' ? 'writeOnly' : 'readOnly', index, checks: new Map() }
-  const root: Root = { schema: twin, scope: scopeOf(run, twin, { defs: Object.create(null), base: rootBase }), raw: false, confirm: [] }
+  const root: Root = { schema: twin, scope: scopeOf(run, twin, { defs: Object.create(null), base: rootBase }), raw: false, path: [], confirm: [] }
   return strip(run, value, [root], [root])
 }
 
@@ -839,7 +945,7 @@ function stripPlain(schema: unknown, value: unknown): unknown {
   if (Array.isArray(value)) {
     let out: unknown[] | undefined
     value.forEach((item, index) => {
-      const child = itemOf(root, index)
+      const [child] = itemOf(root, index)
       const next = stripPlain(isNode(child) ? child : node.unevaluatedItems, item)
       if (next !== item)
         (out ??= value.slice())[index] = next
@@ -864,7 +970,8 @@ function stripPlain(schema: unknown, value: unknown): unknown {
       out ??= start(index)
       continue
     }
-    const child = childOf(root, key)
+    // Untangled: at most one of property, pattern or additionalProperties.
+    const [child] = childrenOf(root, key)
     const next = stripPlain(isNode(child) ? child : node.unevaluatedProperties, source[key])
     if (out || next !== source[key])
       define(out ??= start(index), key, next)
@@ -946,8 +1053,11 @@ function clonePlain(value: unknown, seen: Map<object, unknown>): unknown {
     return known
   const prototype = Object.getPrototypeOf(value)
   if (Array.isArray(value) && prototype === arrayPrototype) {
+    // Indices come first among the keys, ascending: with a hole or a named
+    // property the count is off, or a name sits where the last index should.
     const length = value.length
-    if (Object.keys(value).length !== length)
+    const keys = Object.keys(value)
+    if (keys.length !== length || (length && keys[length - 1] !== String(length - 1)))
       throw notPlain
     // Allocated at full length up front: measurably faster than push().
     // eslint-disable-next-line unicorn/no-new-array
@@ -1090,8 +1200,11 @@ function depthIssue(): ValidationIssue {
   return { keyword: 'depth', message: 'value is nested too deeply to validate', params: {}, path: [] }
 }
 
+// V8 and JavaScriptCore throw a RangeError; SpiderMonkey an InternalError.
 function isStackOverflow(error: unknown): boolean {
-  return error instanceof RangeError && /call stack/i.test(error.message)
+  return error instanceof Error && (
+    (error instanceof RangeError && /call stack/i.test(error.message))
+    || (error.name === 'InternalError' && /recursion/i.test(error.message)))
 }
 
 // Shared pipeline: Clone → Convert (coerce FormData strings → numbers/

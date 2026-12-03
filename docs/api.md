@@ -1,4 +1,6 @@
 ---
+title: "typebox-standard-schema API reference"
+sidebar: "API reference"
 description: "Every export of typebox-standard-schema: Type, validate, parse, adopt, Format, Value and the projection and result types."
 ---
 

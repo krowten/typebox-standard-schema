@@ -755,7 +755,7 @@ The database lives in the `notes-data` volume, so it survives a new image. `Ctrl
 
 ## Where to go next
 
-- [Projections](./projections.md): named projections for documentation generators, and how marks work in unions and nested objects.
+- [Projections](./projections.md): named projections for documentation generators and nesting projections; [Validation](./validation.md#pipeline) has how marks work in unions and nested objects.
 - [Validation](./validation.md): every step of the pipeline, the issue format, and `parse`.
 - [Custom formats and checks](./custom-formats.md): your own string formats, and `Type.Refine` for rules that compare fields.
 - [Hono](./hono.md): more on validating Hono routes, and `hono-openapi` as an alternative to writing the OpenAPI document by hand.

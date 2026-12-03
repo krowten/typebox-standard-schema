@@ -21,6 +21,7 @@ Projections are meant to be a data boundary. Treat these as security issues:
 - validation that throws, hangs, or takes far longer than the input's size justifies
   (validation is meant to report bad input as issues, never as an exception).
 
-The README documents the cases where a mark deliberately cuts nothing (a mark on an array
-item, a record value or a `Type.Cyclic` definition) and the coercion rules; behaviour
-described there is not a vulnerability.
+The documentation describes the cases where a mark deliberately cuts nothing (a mark on an
+array item, a record value or a `Type.Cyclic` definition) and the coercion rules, in
+[Validation](https://krowten.github.io/typebox-standard-schema/validation/#pipeline);
+behaviour described there is not a vulnerability.

@@ -139,6 +139,34 @@ export function carryCuts(result: TSchema, keys: readonly string[]): TSchema {
   return result
 }
 
+// The keys `sources` cut, with the schemas they had, recorded on `result` —
+// an object node typebox merged out of them — minus those it declares. A
+// copy: the result may be a node typebox handed back from a source as it is.
+export function mergeCuts(result: TSchema, sources: readonly TSchema[]): TSchema {
+  const properties = (result as Record<string, unknown>).properties
+  if (!properties || typeof properties !== 'object')
+    return result
+  const excluded = excludedOf(result)
+  const carried = new Map<string, CutProperty | undefined>()
+  for (const source of sources) {
+    for (const key of excludedOf(source)) {
+      if (!Object.hasOwn(properties, key) && !excluded.includes(key) && !carried.get(key))
+        carried.set(key, cutSchemasOf(source).get(key))
+    }
+  }
+  if (!carried.size)
+    return result
+  const merged = setExcluded(cloneWith(result, {}), [...excluded, ...carried.keys()])
+  const schemas = new Map(cutSchemasOf(result))
+  for (const [key, cut] of carried) {
+    if (cut && !schemas.has(key))
+      schemas.set(key, cut)
+  }
+  if (schemas.size)
+    Object.defineProperty(merged, cutSchemasKey, { value: schemas, enumerable: false, configurable: true, writable: true })
+  return merged
+}
+
 // typebox's Partial/Required/Pick/Omit rebuild the object node from scratch,
 // dropping both markers. For a projection with a recorded origin, our
 // wrappers re-derive the result (see Origin); this is the fallback for one
@@ -488,13 +516,28 @@ function withoutDefault(schema: TSchema): TSchema {
 // Appends `suffix` to every $id in the tree. Cyclic subtrees are renamed
 // consistently — $defs keys, the $id each definition carries, and every $ref
 // pointing at a definition move together, so local resolution stays intact.
-export function suffixIds(schema: TSchema, suffix: string, defKeys: ReadonlySet<string> = new Set()): TSchema {
+//
+// Memoized per node and set of names in scope, like project(): a subschema
+// shared by several parents (a DAG) is renamed once.
+export function suffixIds(schema: TSchema, suffix: string, defKeys: ReadonlySet<string> = new Set(), done = new WeakMap<ReadonlySet<string>, Map<TSchema, TSchema>>()): TSchema {
+  let renamed = done.get(defKeys)
+  if (!renamed)
+    done.set(defKeys, renamed = new Map())
+  const known = renamed.get(schema)
+  if (known)
+    return known
+  const result = suffixNode(schema, suffix, defKeys, done)
+  renamed.set(schema, result)
+  return result
+}
+
+function suffixNode(schema: TSchema, suffix: string, defKeys: ReadonlySet<string>, done: WeakMap<ReadonlySet<string>, Map<TSchema, TSchema>>): TSchema {
   const node = schema as Record<string, any>
   const names = [...Object.keys(node.$defs ?? {}), ...Object.keys(node.definitions ?? {})]
   const local = names.length ? new Set([...defKeys, ...names]) : defKeys
 
   const { overrides } = rebuildChildren(schema, {
-    next: child => suffixIds(child, suffix, local),
+    next: child => suffixIds(child, suffix, local, done),
     rename: key => key + suffix,
     // Renaming a $ref is direction-agnostic — reach it under `not`/`if` too,
     // or a local ref there keeps pointing at the definition's old name.
@@ -506,7 +549,7 @@ export function suffixIds(schema: TSchema, suffix: string, defKeys: ReadonlySet<
   // definitions — they follow the rename too.
   const cut = cutSchemasOf(schema)
   if (cut.size)
-    overrides[cutSchemasKey] = new Map([...cut].map(([key, entry]) => [key, { ...entry, schema: suffixIds(entry.schema, suffix, local) }]))
+    overrides[cutSchemasKey] = new Map([...cut].map(([key, entry]) => [key, { ...entry, schema: suffixIds(entry.schema, suffix, local, done) }]))
   if (typeof node.$ref === 'string') {
     // A plain name (Type.Cyclic) or a JSON pointer into $defs/definitions
     // (hand-written): either way it follows the definition it names.

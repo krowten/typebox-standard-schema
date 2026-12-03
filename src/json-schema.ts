@@ -7,7 +7,7 @@
 // projection has already cut the fields; this module only normalizes the
 // result. It works on plain JSON and knows nothing about typebox.
 
-import { excludedKey } from './projection'
+import { excludedKey, ifFlagsKey } from './projection'
 
 export type JsonSchemaTarget = 'draft-2020-12' | 'draft-07' | 'openapi-3.0' | (string & {})
 
@@ -91,7 +91,14 @@ function mapChildren(node: Node, f: (child: Node) => Node, skip: readonly string
 
 // JSON pointer escaping for a definition name (RFC 6901), plus the inverse.
 const encodeName = (name: string): string => name.replaceAll('~', '~0').replaceAll('/', '~1')
-const decodeName = (name: string): string => decodeURIComponent(name).replaceAll('~1', '/').replaceAll('~0', '~')
+function decodeName(name: string): string {
+  let decoded = name
+  try {
+    decoded = decodeURIComponent(name)
+  }
+  catch {} // a stray '%' is part of the name
+  return decoded.replaceAll('~1', '/').replaceAll('~0', '~')
+}
 
 // ─── Stage 1: hoist definitions, resolve refs ────────────────────────────────
 // typebox's Type.Cyclic emits bare-name refs ({ $ref: 'Node' }) resolved
@@ -99,7 +106,8 @@ const decodeName = (name: string): string => decodeURIComponent(name).replaceAll
 // definition, however deeply nested, is lifted to one root map and refs become
 // real JSON pointers for the target.
 function hoist(root: Node, target: string): { node: Node, defs: Record<string, Node> } {
-  const defs: Record<string, Node> = {}
+  // Null-prototype: a definition may be named '__proto__' or 'toString'.
+  const defs: Record<string, Node> = Object.create(null)
   const sources = new Map<string, string>()
   const ids = new Map<string, Node>()
   function collect(node: Node): void {
@@ -114,8 +122,11 @@ function hoist(root: Node, target: string): { node: Node, defs: Record<string, N
 
   // Two definitions with one name stay apart only if their content differs:
   // identical ones share a slot, different ones get `Name_2`, `Name_3`, ...
-  function allocate(key: string, def: Node): { name: string, isNew: boolean } {
-    const source = JSON.stringify(def)
+  // `context`: what the refs inside resolve against — the whole $defs block a
+  // definition sits in. Two Type.Cyclic with the same `Wrap` but a different
+  // `Val` beside it are different schemas.
+  function allocate(key: string, def: Node, context = ''): { name: string, isNew: boolean } {
+    const source = `${JSON.stringify(def)}\u0000${context}`
     for (let i = 0; ; i++) {
       const name = i === 0 ? key : `${key}_${i + 1}`
       const known = sources.get(name)
@@ -132,12 +143,14 @@ function hoist(root: Node, target: string): { node: Node, defs: Record<string, N
   function resolve(ref: string, scopes: Scope[]): string {
     const pointer = /^#\/(?:\$defs|definitions)\/([^/]+)$/.exec(ref)
     const key = pointer ? decodeName(pointer[1]!) : ref
+    // Names in scope first, whatever they contain: a suffixed Type.Cyclic
+    // calls its definition 'Node/input'.
+    for (const scope of scopes) {
+      const hit = scope.get(key)
+      if (hit !== undefined)
+        return refPrefix[target]! + encodeName(hit)
+    }
     if (pointer || !/[:/#]/.test(ref)) {
-      for (const scope of scopes) {
-        const hit = scope.get(key)
-        if (hit !== undefined)
-          return refPrefix[target]! + encodeName(hit)
-      }
       const byId = pointer ? undefined : ids.get(ref)
       if (byId) {
         const { name, isNew } = allocate(ref, byId)
@@ -156,11 +169,12 @@ function hoist(root: Node, target: string): { node: Node, defs: Record<string, N
     if (containers.length) {
       const scope: Scope = new Map()
       const fresh: Array<[string, Node]> = []
+      const context = JSON.stringify(containers.map(container => node[container]))
       for (const container of containers) {
         for (const [key, def] of Object.entries(node[container] as Node)) {
           if (!isNode(def))
             continue
-          const { name, isNew } = allocate(key, def)
+          const { name, isNew } = allocate(key, def, context)
           scope.set(key, name)
           if (typeof def.$id === 'string')
             scope.set(def.$id, name)
@@ -331,20 +345,30 @@ function openapi30(n: Node): void {
     delete n.examples
   }
 
-  // type arrays: 'null' becomes nullable, several types become an anyOf
+  // type arrays: 'null' becomes nullable, several types become an anyOf — of
+  // their own, beside any anyOf already there (the two must both hold), and
+  // with null as one more member, since `nullable` means nothing without a
+  // `type` next to it.
   if (Array.isArray(n.type)) {
     const kinds = (n.type as string[]).filter(type => type !== 'null')
-    if (kinds.length !== n.type.length)
-      n.nullable = true
+    const nullable = kinds.length !== n.type.length
     if (kinds.length === 1) {
       n.type = kinds[0]
+      if (nullable)
+        n.nullable = true
     }
     else {
       delete n.type
-      if (kinds.length)
-        n.anyOf = [...(Array.isArray(n.anyOf) ? n.anyOf : []), ...kinds.map(type => ({ type }))]
-      else
-        Object.assign(n, { enum: [null] })
+      if (kinds.length) {
+        const types = [...kinds.map(type => ({ type })), ...(nullable ? [nullSchema()] : [])]
+        if (Array.isArray(n.anyOf))
+          n.allOf = [...(Array.isArray(n.allOf) ? n.allOf : []), { anyOf: types }]
+        else
+          n.anyOf = types
+      }
+      else {
+        Object.assign(n, nullSchema())
+      }
     }
   }
   else if (n.type === 'null') {
@@ -356,9 +380,14 @@ function openapi30(n: Node): void {
     const members = n.anyOf as unknown[]
     const index = members.findIndex(isNullSchema)
     const other = members[1 - index]
-    if (index >= 0 && isNode(other) && typeof other.type === 'string' && !('$ref' in other) && !('nullable' in other)) {
+    // Only when nothing of the node itself would be overwritten; an enum
+    // must list null to let it through.
+    if (index >= 0 && isNode(other) && typeof other.type === 'string' && !('$ref' in other) && !('nullable' in other)
+      && Object.keys(other).every(key => !(key in n))) {
       delete n.anyOf
       Object.assign(n, other, { nullable: true })
+      if (Array.isArray(n.enum) && !n.enum.includes(null))
+        n.enum = [...n.enum, null]
     }
   }
 
@@ -384,10 +413,10 @@ function openapi30(n: Node): void {
     const rest = Array.isArray(n.prefixItems) ? n.items : n.additionalItems
     const members = unique(isNode(rest) ? [...positional, rest] : positional)
     n.items = members.length === 1 ? members[0] : members.length ? { anyOf: members } : {}
-    if (!isNode(rest) && rest !== true) {
-      n.minItems = Math.max(typeof n.minItems === 'number' ? n.minItems : 0, positional.length)
-      n.maxItems = positional.length
-    }
+    // Positions are optional unless minItems says otherwise; only a closed
+    // tuple caps the length.
+    if (rest === false)
+      n.maxItems = typeof n.maxItems === 'number' ? Math.min(n.maxItems, positional.length) : positional.length
     delete n.prefixItems
     delete n.additionalItems
   }
@@ -402,8 +431,10 @@ function openapi30(n: Node): void {
   // Record: patternProperties become additionalProperties
   if (isNode(n.patternProperties)) {
     const values = unique(Object.values(n.patternProperties))
-    const value = values.length === 1 ? values[0] : { anyOf: values }
-    n.additionalProperties = isNode(n.additionalProperties) ? { anyOf: [value, n.additionalProperties] } : value
+    if (values.length) {
+      const value = values.length === 1 ? values[0] : { anyOf: values }
+      n.additionalProperties = isNode(n.additionalProperties) ? { anyOf: [value, n.additionalProperties] } : value
+    }
     delete n.patternProperties
   }
 
@@ -437,17 +468,73 @@ const computedDefault = '\u0000typebox-standard-schema:computed-default'
 // forbids them by name, as `not: { anyOf: [{ required: [key] }] }`, which
 // every target can express (OpenAPI 3.0 has no propertyNames). The input side
 // stays silent: there a cut key is accepted and dropped, not refused.
+//
+// Validation also removes a key another union branch cut, from a branch that
+// does not declare it itself, and a key a Dependent's `if` marks, from the
+// branch taken (the `else` may declare it); those are forbidden there too.
 function forbidCutKeys(value: unknown): unknown {
   if (!isNode(value))
     return value
-  const cut = value[excludedKey]
-  const closed = value.additionalProperties === false && value.patternProperties === undefined
-  if (!Array.isArray(cut) || cut.length === 0 || closed)
-    return value
-  const forbid = { anyOf: cut.map(key => ({ required: [key] })) }
-  if (value.not === undefined)
-    return { ...value, not: forbid }
-  return { ...value, allOf: [...(Array.isArray(value.allOf) ? value.allOf : []), { not: forbid }] }
+  let node = forbidding(value, cutKeysOf(value), [])
+  for (const key of ['anyOf', 'oneOf'] as const) {
+    const branches = value[key]
+    if (!Array.isArray(branches) || !branches.some(branch => isNode(branch) && cutKeysOf(branch).length))
+      continue
+    node = { ...node, [key]: branches.map((branch, i) => isNode(branch)
+      ? forbidding(branch, cutKeysOf(branch), branches.flatMap((other, j) => j !== i && isNode(other) ? cutKeysOf(other) : []))
+      : branch) }
+  }
+  const flags = value[ifFlagsKey]
+  if (Array.isArray(flags) && isNode(value.if) && isNode(value.if.properties)) {
+    const marked = Object.entries(value.if.properties).filter(([, property]) => isNode(property) && flags.some(flag => property[flag] === true)).map(([key]) => key)
+    if (marked.length) {
+      node = { ...node }
+      if (isNode(value.then))
+        node.then = forbidding(value.then, [...cutKeysOf(value.then), ...marked], [])
+      if (isNode(value.else))
+        node.else = forbidding(value.else, cutKeysOf(value.else), marked)
+    }
+  }
+  return node
+}
+
+function cutKeysOf(node: Node): string[] {
+  const cut = node[excludedKey]
+  return Array.isArray(cut) ? cut : []
+}
+
+// Whether a node holds a schema for `key` of its own: an uncut property, a
+// matching pattern, an additionalProperties schema.
+function declaresKey(node: Node, key: string): boolean {
+  if (isNode(node.properties) && Object.hasOwn(node.properties, key))
+    return !cutKeysOf(node).includes(key)
+  const patterns = isNode(node.patternProperties) ? Object.keys(node.patternProperties) : []
+  return patterns.some(pattern => new RegExp(pattern, 'u').test(key)) || isNode(node.additionalProperties)
+}
+
+// `node` refusing `own` keys outright and `others` where it declares nothing
+// for them. A copy, carrying the `if` marks along (the walk reaches it next);
+// the cut keys are dealt with here.
+function forbidding(node: Node, own: readonly string[], others: readonly string[]): Node {
+  const closed = node.additionalProperties === false && node.patternProperties === undefined
+  const keys = [...new Set([...own, ...others.filter(key => !declaresKey(node, key))])]
+  if (!keys.length || closed)
+    return own.length || others.length ? withFlags({ ...node }, node) : node
+  const forbid = { anyOf: keys.map(key => ({ required: [key] })) }
+  const out = node.not === undefined ? { ...node, not: forbid } : { ...node, allOf: [...(Array.isArray(node.allOf) ? node.allOf : []), { not: forbid }] }
+  return withFlags(out, node)
+}
+
+function withFlags(copy: Node, node: Node): Node {
+  if (ifFlagsKey in node)
+    Object.defineProperty(copy, ifFlagsKey, { value: node[ifFlagsKey], enumerable: false })
+  return copy
+}
+
+function withoutIds(node: Node): Node {
+  const out = mapChildren(node, withoutIds)
+  delete out.$id
+  return out
 }
 
 function dropComputedDefaults(value: unknown): void {
@@ -502,11 +589,13 @@ export function emitJsonSchema(schema: object, io: JsonSchemaIo, options: JsonSc
 
   // A root that is only a ref (Type.Cyclic) gets the definition inlined, so the
   // root states its own type; the definition stays for the recursive refs.
+  // The copy goes without the $ids inside it: the definition keeps them, and
+  // Ajv refuses two schemas under one $id.
   const prefix = refPrefix[target]!
   if (library.inlineRoot !== false && typeof root.$ref === 'string' && root.$ref.startsWith(prefix) && Object.keys(root).length === 1) {
     const def = defs[decodeName(root.$ref.slice(prefix.length))]
     if (def)
-      root = structuredClone(def)
+      root = withoutIds(structuredClone(def))
   }
 
   dropComputedDefaults(root)
@@ -517,9 +606,9 @@ export function emitJsonSchema(schema: object, io: JsonSchemaIo, options: JsonSc
       return inline(root, defs, [])
     const schemas = isNode(components.schemas) ? components.schemas : (components.schemas = {}) as Node
     for (const [name, def] of Object.entries(defs)) {
-      if (name in schemas && !same(schemas[name], def))
+      if (Object.hasOwn(schemas, name) && !same(schemas[name], def))
         fail(`components.schemas.${name} already holds a different schema`)
-      schemas[name] = def
+      Object.defineProperty(schemas, name, { value: def, enumerable: true, writable: true, configurable: true })
     }
     return root
   }

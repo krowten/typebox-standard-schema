@@ -1,4 +1,4 @@
-import type { TSchema } from './index'
+import type { Static, TSchema } from './index'
 import { describe, expect, test } from 'bun:test'
 import { expectTypeOf } from 'expect-type'
 import { adopt, Format, isValidationError, parse, Type, validate, Value } from './index'
@@ -1751,5 +1751,276 @@ describe('recursive unions cost linear time in every stage', () => {
   test('conversion and defaults still reach every level', () => {
     expect(parse(Node, { kind: 'p', n: 2, x: { kind: 'p', n: '5', x: null } })).toEqual({ kind: 'p', n: 2, x: { kind: 'p', n: 5, x: null } } as never)
     expect(parse(Node, { kind: 'q', x: { kind: 'q', x: { kind: 'p', x: null } } })).toEqual({ kind: 'q', x: { kind: 'q', x: { kind: 'p', n: 1, x: null } } } as never)
+  })
+})
+
+describe('nested choices and overlapping subschemas cut what they mark', () => {
+  const Loose = () => Type.Record(Type.String(), Type.Unknown())
+
+  test('a record in a union nested inside the cutter\'s own branch rescues nothing', () => {
+    const S = Type.Union([
+      Type.Intersect([
+        Type.Object({ secret: Type.Writeonly(Type.String()) }),
+        Type.Union([Loose(), Type.Object({ other: Type.Number() })]),
+      ]),
+      Type.Object({ fallback: Type.Number() }),
+    ])
+
+    expect(parse(Type.Read(S), { secret: 's' })).toEqual({} as never)
+  })
+
+  test('a Dependent inside a union cuts like one at the root', () => {
+    const Dependent = Type.Dependent(
+      Type.Object({ kind: Type.Literal('a') }),
+      Type.Intersect([Type.Object({ secret: Type.Writeonly(Type.String()) }), Loose()]),
+      Type.Object({}),
+    )
+    const Top = Type.Union([Dependent, Type.Object({ kind: Type.Literal('b') })])
+    const Nested = Type.Union([Type.Object({ nested: Dependent }), Type.Object({ other: Type.Number() })])
+
+    expect(parse(Type.Read(Top), { kind: 'a', secret: 's' })).toEqual({ kind: 'a' } as never)
+    expect(parse(Type.Read(Nested), { nested: { kind: 'a', secret: 's' } })).toEqual({ nested: { kind: 'a' } } as never)
+  })
+
+  test('a union branch that surely applies is not outweighed by an intersection record', () => {
+    const S = Type.Intersect([
+      Type.Union([
+        Type.Object({ kind: Type.Literal('a'), id: Type.Readonly(Type.String()) }),
+        Type.Object({ kind: Type.Literal('b') }),
+      ]),
+      Loose(),
+    ])
+
+    expect(parse(S, { kind: 'a', id: 'forged' })).toEqual({ kind: 'a' } as never)
+  })
+
+  test('a union branch the value matches is not outweighed by a conjunctive record either', () => {
+    const S = Type.Intersect([
+      Type.Union([Type.Object({ secret: Type.Writeonly(Type.String()) }), Type.Object({ other: Type.Optional(Type.Number()) })]),
+      Loose(),
+    ])
+
+    expect(parse(Type.Read(S), { secret: 's' })).toEqual({} as never)
+  })
+
+  test('another branch the value matches still keeps a key it declares', () => {
+    const S = Type.Union([
+      Type.Object({ id: Type.Readonly(Type.String()) }),
+      Type.Object({ id: Type.String(), extra: Type.Number() }),
+    ])
+
+    expect(parse(S, { id: 'i', extra: 1 })).toEqual({ id: 'i', extra: 1 } as never)
+    expect(parse(S, { id: 'i' })).toEqual({} as never)
+  })
+
+  test('a property and a pattern covering the same key both apply', () => {
+    const Both = adopt<TSchema>({
+      type: 'object',
+      properties: { a: { type: 'object', properties: { ok: { type: 'string' } } } },
+      patternProperties: { '^a': { type: 'object', properties: { secret: { type: 'string', writeOnly: true } } } },
+    })
+    const TwoPatterns = adopt<TSchema>({
+      type: 'object',
+      patternProperties: {
+        '^a': { type: 'object', properties: { ok: { type: 'string' } } },
+        '.*': { type: 'object', properties: { secret: { type: 'string', writeOnly: true } } },
+      },
+    })
+
+    expect(parse(Type.Read(Both), { a: { ok: 'hi', secret: 's' } })).toEqual({ a: { ok: 'hi' } } as never)
+    expect(parse(Type.Read(TwoPatterns), { a: { ok: 'hi', secret: 's' } })).toEqual({ a: { ok: 'hi' } } as never)
+  })
+
+  test('a definition reached outside a oneOf first is still exclusive inside it', () => {
+    const Wrap = { $ref: '#/$defs/A' }
+    const S = adopt<TSchema>({
+      $defs: { A: { type: 'object', properties: { secret: { type: 'string', writeOnly: true }, x: { type: 'string' } }, required: ['secret', 'x'] } },
+      type: 'object',
+      properties: { first: Wrap, second: { oneOf: [Wrap, { type: 'object', properties: { y: { type: 'number' } }, required: ['y'] }] } },
+      required: ['first', 'second'],
+    })
+    const rejected = { first: { secret: 's', x: 'ok' }, second: { x: 'ok' } }
+
+    expect(Value.Check(S, rejected)).toBe(false)
+    expect(validate(Type.Read(S), rejected).success).toBe(false)
+  })
+
+  test('a oneOf reaching a definition through another one makes both exclusive', () => {
+    const S = adopt<TSchema>({
+      $defs: {
+        A: { allOf: [{ $ref: '#/$defs/B' }] },
+        B: { type: 'object', properties: { secret: { type: 'string', writeOnly: true }, x: { type: 'string' } }, required: ['secret', 'x'] },
+      },
+      oneOf: [{ $ref: '#/$defs/A' }, { type: 'object', properties: { x: { type: 'string' } }, required: ['x'] }],
+    })
+
+    expect(Value.Check(S, { x: 'ok' })).toBe(true)
+    expect(parse(Type.Read(S), { x: 'ok' })).toEqual({ x: 'ok' } as never)
+    expect(validate(Type.Read(S), { x: 'ok', secret: 's' }).success).toBe(false)
+  })
+})
+
+describe('defaults of cut fields', () => {
+  test('a cut field\'s default never fills it in, nor runs', () => {
+    let calls = 0
+    const S = Type.Union([
+      Type.Object({ a: Type.String(), secret: Type.Writeonly(Type.String({ default: () => {
+        calls++
+        return 'DEFAULT_SECRET'
+      } })) }),
+      Type.Object({ a: Type.String(), secret: Type.String() }),
+    ])
+
+    expect(parse(Type.Read(S), { a: 'hi' })).toEqual({ a: 'hi' } as never)
+    expect(calls).toBe(0)
+  })
+
+  test('the defaults inside a cut value still apply to the full schema\'s check', () => {
+    const S = Type.Object({ name: Type.String(), settings: Type.Writeonly(Type.Object({ theme: Type.String({ default: 'dark' }) })) })
+
+    expect(parse(Type.Read(S), { name: 'n', settings: {} })).toEqual({ name: 'n' } as never)
+  })
+})
+
+describe('review fixes in the validation core', () => {
+  test('a local #/$defs pointer inside an $id resource is not ambiguous', () => {
+    const S = adopt<TSchema>({
+      anyOf: [
+        { $id: 'https://example.com/a.json', $defs: { Inner: { type: 'object', properties: { aOnly: { type: 'string' } }, required: ['aOnly'] } }, type: 'object', properties: { secret: { type: 'string', writeOnly: true }, sub: { $ref: '#/$defs/Inner' } }, required: ['sub'] },
+        { $id: 'https://example.com/b.json', $defs: { Inner: { type: 'object', properties: { bOnly: { type: 'number' } }, required: ['bOnly'] } }, type: 'object', properties: { secret: { type: 'string' }, sub: { $ref: '#/$defs/Inner' } }, required: ['secret', 'sub'] },
+      ],
+    })
+
+    expect(parse(Type.Read(S), { secret: 'public', sub: { bOnly: 1 } })).toEqual({ secret: 'public', sub: { bOnly: 1 } } as never)
+  })
+
+  test('a sparse array with a named property is copied like structuredClone does', () => {
+    const sparse: unknown[] & { extra?: string } = []
+    sparse.length = 1
+    sparse.extra = 'kept'
+    const result = parse(Type.Any(), sparse) as typeof sparse
+
+    expect(0 in result).toBe(false)
+    expect(result.extra).toBe('kept')
+  })
+})
+
+describe('coercion and error reporting fixes', () => {
+  test('a tagged union branch gets its defaults while its strings are converted', () => {
+    const Form = Type.Union([
+      Type.Object({ kind: Type.Literal('a'), count: Type.Integer(), role: Type.String({ default: 'user' }) }),
+      Type.Object({ kind: Type.Literal('b'), flag: Type.Boolean() }),
+    ])
+
+    expect(parse(Form, { kind: 'a', count: '42' })).toEqual({ kind: 'a', count: 42, role: 'user' } as never)
+  })
+
+  test('the branch a value already matches is not traded for one it matches after conversion', () => {
+    const S = Type.Union([
+      Type.Object({ n: Type.Number(), tag: Type.String({ default: 'converted' }) }),
+      Type.Object({ n: Type.String() }),
+    ])
+
+    expect(parse(S, { n: '5' })).toEqual({ n: '5' } as never)
+  })
+
+  test('Dependent branches are converted and defaulted', () => {
+    const S = Type.Dependent(
+      Type.Object({ kind: Type.Literal('a') }),
+      Type.Object({ n: Type.Integer(), tag: Type.String({ default: 'def' }) }),
+      Type.Object({ m: Type.Integer() }),
+    )
+
+    expect(parse(S, { kind: 'a', n: '42' })).toEqual({ kind: 'a', n: 42, tag: 'def' } as never)
+    expect(parse(S, { kind: 'b', m: '7' })).toEqual({ kind: 'b', m: 7 } as never)
+  })
+
+  test('adopted oneOf, patternProperties and tuple rests are converted', () => {
+    const OneOf = adopt<TSchema>({ oneOf: [{ type: 'object', properties: { n: { type: 'integer' } }, required: ['n'] }, { type: 'string' }] })
+    const Patterns = adopt<TSchema>({ type: 'object', properties: { a: { type: 'string' } }, patternProperties: { '^n_': { type: 'number' } } })
+    const Rest = adopt<TSchema>({ type: 'array', items: [{ type: 'string' }], additionalItems: { type: 'integer' } })
+
+    expect(parse(OneOf, { n: '3' })).toEqual({ n: 3 } as never)
+    expect(parse(Patterns, { a: 'x', n_1: '2.5' })).toEqual({ a: 'x', n_1: 2.5 } as never)
+    expect(parse(Rest, ['x', '1', '2'])).toEqual(['x', 1, 2] as never)
+  })
+
+  test('an object schema never adds fields to an array or a Date', () => {
+    const NoType = adopt<TSchema>({ properties: { a: { type: 'string', default: 'x' } } })
+    const date = new Date(0)
+    const result = parse(NoType, date) as Date
+
+    expect(parse(NoType, [])).toEqual([] as never)
+    expect(result).toBeInstanceOf(Date)
+    expect(result.getTime()).toBe(0)
+  })
+
+  test('an empty or blank string is not a number for an enum either', () => {
+    expect(validate(Type.Enum([0, 1]), '').success).toBe(false)
+    expect(validate(Type.Enum([0, 1]), '   ').success).toBe(false)
+    expect(parse(Type.Enum([0, 1]), '1')).toBe(1 as never)
+  })
+
+  test('a failed refinement over a recursive union reports its message', () => {
+    const N = Type.Cyclic({
+      N: Type.Refine(Type.Union([
+        Type.Object({ kind: Type.Literal('a'), x: Type.String() }),
+        Type.Object({ kind: Type.Literal('b'), next: Type.Ref('N') }),
+      ]), () => false, () => 'union refine failed'),
+    }, 'N')
+    const result = validate(N, { kind: 'a', x: 'ok' })
+
+    expect(result.success).toBe(false)
+    expect(!result.success && result.errors.map(issue => issue.message)).toEqual(['union refine failed'])
+  })
+
+  test('a property and a pattern both report beside a recursive schema', () => {
+    const Tree = Type.Cyclic({ T: Type.Union([Type.Object({ kind: Type.Literal('leaf') }), Type.Object({ kind: Type.Literal('node'), next: Type.Ref('T') })]) }, 'T')
+    const Item = adopt<TSchema>({ type: 'object', properties: { a: { type: 'string' } }, patternProperties: { '^a$': { type: 'string', minLength: 5 } } })
+    const result = validate(Type.Object({ tree: Tree, item: Item }), { tree: { kind: 'leaf' }, item: { a: 'hi' } })
+
+    expect(!result.success && result.errors.map(issue => issue.path)).toEqual([['item', 'a']])
+  })
+
+  // typebox's own Check of such a oneOf is exponential even on valid data (it
+  // has to count every matching branch); what is measured here is that
+  // collecting the errors adds no exponent of its own (18 levels: 3 s before).
+  test('a deep invalid recursive oneOf is reported quickly', () => {
+    const Chain = adopt<TSchema>({
+      $defs: {
+        N: {
+          oneOf: [
+            { type: 'object', properties: { next: { $ref: '#/$defs/N' }, tag: { type: 'string' } }, required: ['next'] },
+            { type: 'object', properties: { next: { $ref: '#/$defs/N' } }, required: ['next'] },
+            { type: 'number' },
+          ],
+        },
+      },
+      $ref: '#/$defs/N',
+    })
+    let chain: unknown = 'invalid'
+    for (let i = 0; i < 18; i++) chain = { next: chain }
+
+    const started = performance.now()
+    expect(validate(Chain, chain).success).toBe(false)
+    expect(performance.now() - started).toBeLessThan(1500)
+  })
+})
+
+describe('static projections of a Type.Cyclic', () => {
+  test('a marked field inside a definition leaves the projected type', () => {
+    const Node = Type.Cyclic({
+      Node: Type.Object({
+        id: Type.Readonly(Type.String()),
+        token: Type.Writeonly(Type.String()),
+        children: Type.Array(Type.Ref('Node')),
+      }),
+    }, 'Node')
+    type Read = { id: string, children: Read[] }
+    type Write = { token: string, children: Write[] }
+
+    expectTypeOf<Static<ReturnType<typeof Type.Read<typeof Node>>>>().toEqualTypeOf<Read>()
+    expectTypeOf<Static<ReturnType<typeof Type.Write<typeof Node>>>>().toEqualTypeOf<Write>()
+    expect(parse(Type.Read(Node), { id: '1', token: 't', children: [{ id: '2', token: 't', children: [] }] })).toEqual({ id: '1', children: [{ id: '2', children: [] }] } as never)
   })
 })

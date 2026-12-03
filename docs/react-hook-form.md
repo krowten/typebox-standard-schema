@@ -65,7 +65,7 @@ export function SignupForm() {
 }
 ```
 
-`api` stands for your client. Inputs hold strings, and [coercion](./validation.md) turns the age into a number, so the submit handler gets `{ email: string, age: number, password: string }`. `register('id')` is a compile error: `id` is read-only and not part of `Type.Write(User)`.
+`api` stands for your client. At runtime the inputs hold strings, and [coercion](./validation.md) turns the age into a number, so the submit handler gets `{ email: string, age: number, password: string }`. The static `Input` says `age: number` all the same: this package gives input and output one type, so a `defaultValues` entry for `age` is a number too. An empty number input sends `''`, which is not a number, so a required integer reports it as missing a value of the right type; make the field `Type.Optional` if it may stay empty. `register('id')` is a compile error: `id` is read-only and not part of `Type.Write(User)`.
 
 A missing field gets its own error under its name, so every message lands next to its input.
 

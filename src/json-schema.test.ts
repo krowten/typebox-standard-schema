@@ -705,3 +705,93 @@ describe('openapi-3.0', () => {
     expect(() => gen(Tree, 'input', 'openapi-3.0', { components: compatible })).not.toThrow()
   })
 })
+
+describe('review fixes', () => {
+  test('a suffixed Cyclic resolves its refs', () => {
+    const Tree = Type.Cyclic({ Node: Type.Object({ value: Type.String(), next: Type.Optional(Type.Ref('Node')) }) }, 'Node')
+    const check = ajv2020().compile(gen(Type.Write(Tree, { suffix: '/input' }), 'input', 'draft-2020-12'))
+
+    expect(check({ value: 'a', next: { value: 'b' } })).toBe(true)
+    expect(check({ value: 'a', next: { value: 1 } })).toBe(false)
+  })
+
+  test('an inlined Cyclic root does not repeat a nested $id', () => {
+    const Author = Type.Object({ name: Type.String() }, { $id: 'Author' })
+    const Node = Type.Cyclic({ Node: Type.Object({ author: Author, next: Type.Optional(Type.Ref('Node')) }) }, 'Node')
+
+    expect(() => ajv2020().compile(gen(Node, 'input', 'draft-2020-12'))).not.toThrow()
+  })
+
+  test('same-named definitions of different Cyclics stay apart', () => {
+    const S = Type.Object({
+      first: Type.Cyclic({ Wrap: Type.Object({ v: Type.Ref('Val') }), Val: Type.String() }, 'Wrap'),
+      second: Type.Cyclic({ Wrap: Type.Object({ v: Type.Ref('Val') }), Val: Type.Number() }, 'Wrap'),
+    })
+    const check = ajv2020().compile(gen(S, 'input', 'draft-2020-12'))
+
+    expect(check({ first: { v: 's' }, second: { v: 1 } })).toBe(true)
+    expect(check({ first: { v: 1 }, second: { v: 's' } })).toBe(false)
+  })
+
+  test('the output refuses a key another union branch cut', () => {
+    const U = Type.Union([
+      Type.Object({ kind: Type.Literal('a'), secret: Type.Writeonly(Type.String()) }),
+      Type.Object({ kind: Type.Literal('b') }),
+      Type.Object({ kind: Type.Literal('c'), secret: Type.String() }),
+    ])
+    const check = ajv2020().compile(gen(Type.Read(U), 'output', 'draft-2020-12'))
+
+    expect(check({ kind: 'b', secret: 'leak' })).toBe(false)
+    expect(check({ kind: 'c', secret: 'public' })).toBe(true)
+    expect(check({ kind: 'b' })).toBe(true)
+  })
+
+  test('the output refuses a key the `if` of a Dependent marks', () => {
+    const D = Type.Dependent(
+      Type.Object({ secret: Type.Writeonly(Type.String()) }),
+      Type.Object({ a: Type.String() }),
+      Type.Object({ b: Type.String() }),
+    )
+    const check = ajv2020().compile(gen(Type.Read(D), 'output', 'draft-2020-12'))
+
+    expect(check({ secret: 'leak', a: 'ok' })).toBe(false)
+    expect(check({ b: 'ok' })).toBe(true)
+  })
+
+  test('definition names from Object.prototype are ordinary names', () => {
+    const ToString = Type.Cyclic({ toString: Type.Object({ a: Type.String(), next: Type.Optional(Type.Ref('toString')) }) }, 'toString')
+    const Proto = Type.Cyclic({ ['__proto__']: Type.Object({ a: Type.String() }) } as never, '__proto__')
+    const components = { schemas: {} as Record<string, unknown> }
+
+    expect(() => gen(ToString, 'input', 'openapi-3.0', { components })).not.toThrow()
+    expect(Object.hasOwn(components.schemas, 'toString')).toBe(true)
+    expect(ajv2020().compile(gen(Proto, 'input', 'draft-2020-12'))({ a: 'x' })).toBe(true)
+  })
+
+  test('openapi-3.0: a type list beside an anyOf keeps both constraints', () => {
+    const S = adopt<TSchema>({ type: ['string', 'number', 'null'], anyOf: [{ minLength: 5 }, { minimum: 100 }] })
+    const out = gen(S, 'input', 'openapi-3.0')
+
+    expect(out.anyOf).toEqual([{ minLength: 5 }, { minimum: 100 }])
+    expect(out.allOf).toEqual([{ anyOf: [{ type: 'string' }, { type: 'number' }, { nullable: true, enum: [null] }] }])
+    expect(out.nullable).toBeUndefined()
+  })
+
+  test('openapi-3.0: a nullable enum lists null, and nothing of the node is overwritten', () => {
+    const S = adopt<TSchema>({ description: 'kept', anyOf: [{ type: 'string', const: 'a' }, { type: 'null' }] })
+    const clash = adopt<TSchema>({ type: 'object', anyOf: [{ type: 'string', description: 'branch' }, { type: 'null' }], description: 'node' })
+
+    expect(gen(S, 'input', 'openapi-3.0')).toMatchObject({ description: 'kept', type: 'string', enum: ['a', null], nullable: true })
+    expect(gen(clash, 'input', 'openapi-3.0').description).toBe('node')
+  })
+
+  test('openapi-3.0: an open tuple keeps its length rules, an empty pattern map is dropped', () => {
+    const Open = adopt<TSchema>({ type: 'array', items: [{ type: 'string' }, { type: 'number' }], minItems: 1 })
+    const Empty = adopt<TSchema>({ type: 'object', patternProperties: {} })
+
+    expect(gen(Open, 'input', 'openapi-3.0')).toMatchObject({ minItems: 1 })
+    expect(gen(Open, 'input', 'openapi-3.0').maxItems).toBeUndefined()
+    expect(gen(Type.Tuple([Type.String()]), 'input', 'openapi-3.0')).toMatchObject({ minItems: 1, maxItems: 1 })
+    expect(gen(Empty, 'input', 'openapi-3.0').additionalProperties).toBeUndefined()
+  })
+})

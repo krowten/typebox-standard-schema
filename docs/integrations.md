@@ -108,7 +108,7 @@ const usersRoute = createRoute({
 })
 ```
 
-Search params are coerced from the URL and defaults are filled in. The router keeps search params the schema doesn't declare in `match.search`.
+Search params are coerced from the URL and defaults are filled in. The router keeps search params the schema doesn't declare in `match.search`, and that includes a `readOnly` one: validation removes it from the value it returns, but the router puts the raw param back beside the validated ones. Search params are not a trust boundary anyway; validate again on the server whatever the server acts on.
 
 ### next-safe-action
 

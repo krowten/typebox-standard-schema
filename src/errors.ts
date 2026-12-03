@@ -62,18 +62,65 @@ function own(schema: TSchema, defs: Defs, value: unknown, path: string, out: Sch
     out.push({ ...error, instancePath: path + error.instancePath })
 }
 
+// A failed node always reports something. The walk below can find nothing
+// wrong where the fault is the node's own rather than a child's — a
+// Type.Refine over a union, whose branches all pass — and a failed validation
+// must never come with an empty issue list.
 function collect(schema: TSchema, value: unknown, outer: Defs, path: string, out: SchemaError[]): void {
   if (!isNode(schema))
     return
   const defs = scopeOf(schema, outer)
   if (check(schema, defs, value))
     return
+  const before = out.length
+  descend(schema, value, defs, path, out)
+  if (out.length === before)
+    refinements(schema, value, path, out)
+  if (out.length === before)
+    out.push({ keyword: 'schema', instancePath: path, params: {}, message: 'must match the schema' })
+}
+
+// What typebox reports for a failed Type.Refine: each failing refinement's
+// own message.
+function refinements(schema: TSchema, value: unknown, path: string, out: SchemaError[]): void {
+  const refine = (schema as Node)['~refine']
+  if (!Array.isArray(refine))
+    return
+  refine.forEach((refinement: { check: (value: unknown) => boolean, error: (value: unknown) => string }, index) => {
+    if (!refinement.check(value)) {
+      const message = refinement.error(value)
+      out.push({ keyword: '~refine', instancePath: path, params: { index, message }, message })
+    }
+  })
+}
+
+const patternCache = new WeakMap<object, [RegExp, TSchema][]>()
+
+// Compiled as typebox compiles them, with the `u` flag.
+function patternsOf(node: Node): [RegExp, TSchema][] {
+  if (!isDictionary(node.patternProperties))
+    return []
+  let patterns = patternCache.get(node.patternProperties)
+  if (!patterns)
+    patternCache.set(node.patternProperties, patterns = Object.entries(node.patternProperties as Record<string, TSchema>).map(([source, child]) => [new RegExp(source, 'u'), child]))
+  return patterns
+}
+
+function descend(schema: TSchema, value: unknown, defs: Defs, path: string, out: SchemaError[]): void {
   const node = schema as Node
   const kind = kindOf(schema)
   // A Type.Cyclic or Type.Ref, or a plain { $ref } of an adopted schema.
   if (typeof node.$ref === 'string' && (kind === 'Cyclic' || kind === 'Ref' || kind === undefined)) {
     const target = defs[node.$ref]
     return target ? collect(target, value, defs, path, out) : own(schema, defs, value, path, out)
+  }
+  // The oneOf of an adopted schema: typebox gives it no kind of its own.
+  if (kind === undefined && Array.isArray(node.oneOf)) {
+    const candidates = (node.oneOf as TSchema[]).filter(branch => !ruledOut(branch, defs, value, true))
+    if (candidates.length === 1)
+      return collect(candidates[0]!, value, defs, path, out)
+    out.push({ keyword: 'oneOf', instancePath: path, params: {}, message: 'must match exactly one schema in oneOf' })
+    return
   }
   switch (kind) {
     case 'Union': {
@@ -84,9 +131,13 @@ function collect(schema: TSchema, value: unknown, outer: Defs, path: string, out
       return
     }
     case 'Intersect': {
-      if ('unevaluatedProperties' in node)
-        return own(schema, defs, value, path, out)
-      for (const member of (node.allOf as TSchema[]) ?? []) collect(member, value, defs, path, out)
+      const before = out.length
+      const members = (node.allOf as TSchema[]) ?? []
+      for (const member of members) collect(member, value, defs, path, out)
+      // Only then unevaluatedProperties, at this level alone: the members
+      // shallow still name every key they evaluate.
+      if (out.length === before && 'unevaluatedProperties' in node)
+        own(cloneWith(schema, { allOf: members.map(shallowOf) }), defs, value, path, out)
       return
     }
     case 'Object':
@@ -95,13 +146,13 @@ function collect(schema: TSchema, value: unknown, outer: Defs, path: string, out
       if (!isDictionary(value))
         return
       const properties = isDictionary(node.properties) ? node.properties as Record<string, TSchema> : {}
-      const patterns = isDictionary(node.patternProperties)
-        ? Object.entries(node.patternProperties as Record<string, TSchema>).map(([source, child]) => [new RegExp(source), child] as const)
-        : []
+      const patterns = patternsOf(node)
       const additional = isNode(node.additionalProperties) ? node.additionalProperties as TSchema : undefined
       for (const key of Object.keys(value)) {
-        const child = Object.hasOwn(properties, key) ? properties[key] : patterns.find(([pattern]) => pattern.test(key))?.[1] ?? additional
-        if (child)
+        // A property and every pattern that matches the key all apply.
+        const matched = patterns.filter(([pattern]) => pattern.test(key)).map(([, child]) => child)
+        const children = Object.hasOwn(properties, key) ? [properties[key]!, ...matched] : matched.length ? matched : additional ? [additional] : []
+        for (const child of children)
           collect(child, value[key], defs, `${path}/${key.replace(/~/g, '~0').replace(/\//g, '~1')}`, out)
       }
       return

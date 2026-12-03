@@ -4,6 +4,91 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org) (0.x — minor may break).
 
+## [Unreleased]
+
+### Security
+
+- **A cut field no longer survives nested choices.** A declaration nested
+  inside the cutting field's own union branch (a `Type.Record` in a union
+  inside an intersection inside a union), a `Type.Dependent` inside a union,
+  or a record beside a union branch the value surely matches could keep a
+  `writeOnly` field in a `Type.Read` result, or a client-supplied `readOnly`
+  one in a `Type.Write` result. Every node now carries the full path of
+  choices it was reached through, and only a declaration on an alternative
+  path, one that really applies, keeps a key another node cut.
+- **A property and a pattern covering the same key both apply.** With
+  `properties` and a matching `patternProperties` (or two matching patterns)
+  on one object, only the first schema was walked, so marks in the other
+  were never cut.
+- **Nested cuts survive `Type.Composite` and `Type.Evaluate`.** A property
+  merged from a projection and another member (`Composite([Type.Read(User),
+  Type.Object({ profile: ... })])`) lost the keys the projection had cut
+  below it, and an intersection TypeBox distributes over a union lost the
+  `readOnly`/`writeOnly` marks of the merged properties.
+- **A projection rejects what the full schema rejects, under `oneOf`.** A
+  definition reached both outside and inside a `oneOf`, or through another
+  definition, let the projection accept a value with no matching branch.
+- **`~standard.jsonSchema.output()` forbids what validation removes.** A key
+  another union branch cuts, or a key a `Type.Dependent`'s `if` marks, is now
+  refused on the branches that do not declare it.
+- **A cut field's default is not applied.** It could make the value match a
+  sibling union branch where the field is ordinary, and come back in the
+  result; a default function ran on every validation for nothing.
+- **Shared subschemas are walked once.** Building on a schema that reuses a
+  subschema at every level (`{ a: X, b: X }`, twenty levels deep) took time
+  exponential in the depth in `Type.Read` with a `suffix`, `Type.Partial`
+  and every factory call.
+
+### Changed
+
+- **`Type.Override` of a projection stays that projection**, like
+  `Type.Pick` and `Type.Partial`: `Type.Override(Type.Read(User), { ... })`
+  validates as a read projection instead of a new full schema (which
+  validated as its write shape and cut `readOnly` fields).
+- **`Type.Partial`, `Type.Required`, `Type.Pick`, `Type.Omit` and
+  `Type.Evaluate` refuse a schema not built by `Type` and not adopted**, with
+  the `TypeError` `Type.Composite` already threw. TypeBox dropped such a
+  schema silently (a `Pick` of it came back empty).
+- **`Type.Read` and `Type.Write` project `Type.Cyclic` definitions in the
+  static types too.**
+
+### Fixed
+
+- A failed validation always reports at least one issue: a `Type.Refine`
+  over a union or intersection beside a recursive schema, and a pattern
+  property beside a declared one, came back with `errors: []`.
+- Error reporting on a deep invalid value for a recursive adopted `oneOf`,
+  or an intersection with `unevaluatedProperties`, no longer walks every
+  combination of branches.
+- A tagged union branch gets its defaults when its strings still need
+  converting (`{ kind: 'a', count: '42' }` with a default `role`).
+- `Type.Dependent` branches, adopted `oneOf`, `patternProperties` beside
+  `properties`, several patterns and a draft-07 tuple's `additionalItems`
+  are converted and defaulted.
+- An object schema without `type` adds no default fields to an array, and a
+  `Date` or other host object under an object schema stays intact.
+- `Type.Enum([0, 1])` no longer reads `''` or a blank string as `0`.
+- Options passed to a reshape of a named projection
+  (`Type.Partial(Type.Read(User, { $id: 'UserOut' }), { $id: 'UserPatch' })`)
+  are kept.
+- `Type.Partial` strips a default inside a `oneOf` branch too.
+- `Type.Index` of a projection with a literal-schema indexer naming a cut key
+  no longer returns the cut field's schema.
+- A `$ref` pointer to a local definition inside an `$id` resource is no longer
+  taken for an ambiguous one (a legitimate field was removed).
+- A sparse array with a named property is copied like `structuredClone`
+  copies it.
+- A stack overflow in Firefox (`InternalError`) is reported as a `depth`
+  issue.
+- `~standard.jsonSchema`: a `Type.Cyclic` projected with a `suffix`
+  containing `/` resolves its refs; an inlined Cyclic root no longer repeats a
+  nested `$id`; same-named definitions of different Cyclics stay apart;
+  definitions named `toString` or `__proto__` work; OpenAPI 3.0 keeps a type
+  list beside an `anyOf` as two constraints, lists `null` in a nullable
+  `enum`, no longer overwrites a node's keywords when folding a nullable
+  `anyOf`, no longer caps or raises the length of an open tuple, and drops
+  an empty `patternProperties`.
+
 ## [0.2.1] — 2026-12-03
 
 ### Changed
