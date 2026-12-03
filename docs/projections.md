@@ -19,6 +19,26 @@ const CreateUser = Type.Write(User) // { email, password }
 const PublicUser = Type.Read(User) // { id, email }
 ```
 
+## Nesting projections
+
+A projection stays a projection only at the top. A schema built around one, such as `Type.Object({ user: Type.Read(User) })` or `Type.Array(Type.Read(User))`, is a new full schema, and a full schema is validated and described as its **write** shape. The write projection removes `readOnly` fields wherever they are marked, including inside the read projection you nested, so a response schema built this way loses exactly the `id` and timestamps it was meant to show:
+
+```ts
+const UserList = Type.Object({ total: Type.Integer(), items: Type.Array(Type.Read(User)) })
+validate(UserList, { total: 1, items: [{ id: 'u1', email: 'a@b.co' }] })
+// → { success: true, data: { total: 1, items: [{ email: 'a@b.co' }] } } — id is gone
+```
+
+Project the outer schema instead, around the full `User`:
+
+```ts
+const UserList = Type.Read(Type.Object({ total: Type.Integer(), items: Type.Array(User) }))
+validate(UserList, { total: 1, items: [{ id: 'u1', email: 'a@b.co' }] })
+// → items keep their id; any password is removed
+```
+
+The same goes for `~standard.jsonSchema`: `output()` of the first `UserList` describes items without `id`, and forbids it. Nesting `Type.Write(...)` has no such problem, since the outer write projection cuts the same fields again. The rule is in full under [Targets and parse](./validation.md#targets-and-parse).
+
 ## Named projections
 
 Options clone a projection into a standalone schema. `suffix` renames every `$id` in the tree — `'/user'` → `'/user/input'`, nested ids too — so read and write shapes get distinct names for doc generators. GraphQL-style naming works the same: `{ $id: 'User' }` + suffix `'Input'` → `'UserInput'`. Cyclic subtrees are renamed consistently (`$defs` keys, `$id`s and `$ref`s move together), so local resolution keeps working. Any other option overrides the root — an explicit `$id` wins over the suffixed one.

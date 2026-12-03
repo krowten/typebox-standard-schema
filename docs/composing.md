@@ -18,6 +18,8 @@ const Post = Type.Object(
 )
 ```
 
+To nest a read shape, project the outer schema rather than the inner one: `Type.Read(Type.Object({ author: User }))`, not `Type.Object({ author: Type.Read(User) })`. The second is a full schema again and is read as its write shape; see [Nesting projections](./projections.md#nesting-projections).
+
 `$id` survives projections, so a doc generator can walk any schema tree, extract every node carrying an `$id` into named components (OpenAPI, GraphQL, OpenRPC — whatever the target), and replace occurrences with links.
 
 ## Combining objects
