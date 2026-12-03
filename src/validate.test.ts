@@ -104,6 +104,20 @@ describe('validate — TypeBox as a Standard Schema', () => {
     expect(result).toEqual({ success: true, data: { page: 1 } })
   })
 
+  test('an absent field named like an Object.prototype member stays absent', () => {
+    const schema = Type.Object({
+      page: Type.Integer({ default: 1 }),
+      toString: Type.Optional(Type.Unknown()),
+      constructor: Type.Optional(Type.Unknown()),
+      ['__proto__']: Type.Optional(Type.Unknown()),
+    })
+    const data = parse(schema, {}) as object
+
+    expect(Object.keys(data)).toEqual(['page'])
+    expect(Object.getPrototypeOf(data)).toBe(Object.prototype)
+    expect(parse(schema, { toString: 'x' })).toEqual({ page: 1, toString: 'x' } as never)
+  })
+
   test('Type.Partial does not inject defaults for absent fields', () => {
     const schema = Type.Object({
       title: Type.String(),

@@ -23,6 +23,13 @@ All notable changes to this package are documented here. The format follows
     0.9 ms with a `default` in the schema, 2.6 ms → 1.3 ms when every object
     needs a string coerced.
 
+### Fixed
+
+- **An absent field named like an `Object.prototype` member stays absent.**
+  In a schema with a `default` anywhere, an optional `toString`,
+  `constructor` or `__proto__` field missing from the data came back holding
+  the function (or object) the prototype has under that name.
+
 ## [0.2.0] — 2026-12-03
 
 ### Added

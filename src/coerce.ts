@@ -417,11 +417,14 @@ function defaultWith(memo: Memo): Stage {
       for (const [key, property] of entriesOf(properties)) {
         if (!isNode(property))
           continue
-        const next = fill(property, source[key], defs)
+        // Own keys only: an absent `toString` is absent, not Object.prototype's.
+        const own = Object.hasOwn(source, key)
+        const current = own ? source[key] : undefined
+        const next = fill(property, current, defs)
         // Undefined with nothing to assign — optional, or no default — stays absent.
         if (next === undefined && ('~optional' in property || !('default' in property)))
           continue
-        if (next !== source[key] || !Object.hasOwn(source, key))
+        if (next !== current || !own)
           define(out ??= copyOf(source), key, next)
       }
       const additional = node.additionalProperties
