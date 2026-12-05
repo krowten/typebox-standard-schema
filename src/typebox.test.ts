@@ -813,6 +813,30 @@ describe('reshaping a projection keeps it a projection, statically too', () => {
     if (omitted.success)
       expectTypeOf(omitted.data).toEqualTypeOf<{ id: string }>()
   })
+
+  test('Type.Evaluate, Type.Index and Type.Interface of one projection stay that projection', () => {
+    const Profile = Type.Object({ bio: Type.String(), created: Type.Readonly(Type.String()) })
+    const Author = Type.Object({ id: Type.Readonly(Type.String()), profile: Profile })
+    const row = { id: '1', profile: { bio: 'b', created: 'c' } }
+
+    const evaluated = parse(Type.Evaluate(Type.Read(Author)), row)
+    const extended = parse(Type.Interface([Type.Read(Author)], {}), row)
+    const indexed = parse(Type.Index(Type.Read(Author), ['profile']), row.profile)
+
+    expect(evaluated).toEqual(row)
+    expect(extended).toEqual(row)
+    expect(indexed).toEqual(row.profile)
+    expectTypeOf(evaluated).toEqualTypeOf<{ id: string, profile: { bio: string, created: string } }>()
+    expectTypeOf(extended).toEqualTypeOf<{ id: string, profile: { bio: string, created: string } }>()
+    expectTypeOf(indexed).toEqualTypeOf<{ bio: string, created: string }>()
+  })
+
+  test('Type.Interface with properties of its own is a full schema, statically too', () => {
+    const extended = parse(Type.Interface([Type.Read(User)], { n: Type.Number() }), { id: '1', email: 'e', n: 1 })
+
+    expect(extended).toEqual({ email: 'e', n: 1 })
+    expectTypeOf(extended).toEqualTypeOf<{ email: string, n: number }>()
+  })
 })
 
 describe('suffix renames refs under not/if without changing what validates (R14)', () => {

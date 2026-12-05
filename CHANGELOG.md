@@ -4,6 +4,19 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org) (0.x — minor may break).
 
+## [0.4.1] — 2026-12-05
+
+### Fixed
+
+- **`Type.Evaluate`, `Type.Index` and `Type.Interface` of one projection are
+  typed as that projection.** At runtime `Type.Evaluate(Type.Read(User))`,
+  `Type.Index(Type.Read(User), ['profile'])` and
+  `Type.Interface([Type.Read(User)], {})` stay read projections, but their
+  static type was the full schema's, so `validate`, `parse` and
+  `StandardSchemaV1.InferOutput` left out the `readOnly` fields the data
+  still had. `Type.Interface` with properties of its own is a full schema in
+  both, as before.
+
 ## [0.4.0] — 2026-12-05
 
 ### Changed

@@ -4,7 +4,7 @@
 // compose by value (nested objects) — for recursive types use Type.Cyclic,
 // whose string refs resolve against its own inline $defs.
 
-import type { TKeysToIndexer, TObject, TOmit, TPartial, TPick, TProperties, TRequired, TSchema, TSchemaOptions } from 'typebox'
+import type { TEvaluate, TIndex, TInterface, TKeysToIndexer, TObject, TOmit, TPartial, TPick, TProperties, TRequired, TSchema, TSchemaOptions } from 'typebox'
 import type { WithStandard } from './standard'
 import type { TComposite, TOverride, TRead, TReadonly, TReshaped, TWrite, TWriteonly } from './types'
 import OriginalType from 'typebox'
@@ -230,8 +230,10 @@ const custom: Record<string, unknown> = {
 // through natively: its only supported use is inside Type.Cyclic definitions,
 // where string refs resolve locally.
 // Partial/Required/Pick/Omit keep typebox's own signatures, wrapped in
-// TReshaped so a projection passed in stays a projection statically too.
-type CustomType = Omit<typeof OriginalType, 'Readonly' | 'Partial' | 'Required' | 'Pick' | 'Omit'> & {
+// TReshaped so a projection passed in stays a projection statically too. So do
+// Evaluate, Index and Interface, in the cases rederive() keeps a projection:
+// one projection and nothing else (Interface with no properties of its own).
+type CustomType = Omit<typeof OriginalType, 'Readonly' | 'Partial' | 'Required' | 'Pick' | 'Omit' | 'Evaluate' | 'Index' | 'Interface'> & {
   Read: <T extends TSchema>(schema: T, options?: ProjectionOptions) => TRead<T>
   Write: <T extends TSchema>(schema: T, options?: ProjectionOptions) => TWrite<T>
   Readonly: <T extends TSchema>(schema: T) => TReadonly<T>
@@ -248,7 +250,16 @@ type CustomType = Omit<typeof OriginalType, 'Readonly' | 'Partial' | 'Required' 
     <T extends TSchema, I extends PropertyKey[]>(type: T, indexer: readonly [...I], options?: TSchemaOptions): TReshaped<T, TOmit<T, TKeysToIndexer<I>>>
     <T extends TSchema, I extends TSchema>(type: T, indexer: I, options?: TSchemaOptions): TReshaped<T, TOmit<T, I>>
   }
+  Evaluate: <T extends TSchema>(type: T, options?: TSchemaOptions) => TReshaped<T, TEvaluate<T>>
+  Index: {
+    <T extends TSchema, I extends PropertyKey[]>(type: T, indexer: readonly [...I], options?: TSchemaOptions): TReshaped<T, TIndex<T, TKeysToIndexer<I>>>
+    <T extends TSchema, I extends TSchema>(type: T, indexer: I, options?: TSchemaOptions): TReshaped<T, TIndex<T, I>>
+  }
+  Interface: <H extends TSchema[], P extends TProperties>(heritage: [...H], properties: P, options?: TSchemaOptions) => TInterfaceOf<H, P>
 }
+
+type TInterfaceOf<H extends TSchema[], P extends TProperties>
+  = H extends [infer Sole extends TSchema] ? [keyof P] extends [never] ? TReshaped<Sole, TInterface<H, P>> : TInterface<H, P> : TInterface<H, P>
 
 // Wraps every factory to inject ~standard, so each schema is Standard Schema v1
 // compliant out of the box (validation itself stays lazy — nothing compiles
