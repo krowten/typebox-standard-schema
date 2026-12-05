@@ -45,11 +45,11 @@ export type TOverride<T extends TSchema, P extends TProperties> = TReshaped<T, T
 
 type Flag = 'readOnly' | 'writeOnly'
 
-type TProjectProps<P extends TProperties, F extends Flag> = {
-  [K in keyof P as P[K] extends Record<F, true> ? never : K]: TProjectProp<P[K], F>
+type TProjectProps<P extends TProperties, F extends Flag, Sealed extends boolean> = {
+  [K in keyof P as P[K] extends Record<F, true> ? never : K]: TProjectProp<P[K], F, Sealed>
 }
-type TProjectProp<V extends TSchema, F extends Flag>
-  = V extends TOptional<infer S extends TSchema> ? TOptional<TProject<S, F>> : TProject<V, F>
+type TProjectProp<V extends TSchema, F extends Flag, Sealed extends boolean>
+  = V extends TOptional<infer S extends TSchema> ? TOptional<TProject<S, F, Sealed>> : TProject<V, F, Sealed>
 // Tuples are checked before arrays: their members live in an items array, which
 // would otherwise be inferred as a single item schema. Members go through
 // TProjectProp so an Optional one stays optional, and TRest is unwrapped so a
@@ -63,40 +63,58 @@ type TProjectProp<V extends TSchema, F extends Flag>
 // selects the branch), but validation still cuts a field marked in `if` from
 // the result — and Static of a Dependent folds `if` into the `then` shape. So
 // `if` is projected here too.
-type TProject<T extends TSchema, F extends Flag>
+//
+// Sealed mirrors the runtime's implicit target: a projection nested in the
+// tree is left as it is instead of being projected again.
+type TProject<T extends TSchema, F extends Flag, Sealed extends boolean = false>
+  = Sealed extends true
+    ? T extends TProjection ? T : TProjectNode<T, F, Sealed>
+    : TProjectNode<T, F, Sealed>
+type TProjectNode<T extends TSchema, F extends Flag, Sealed extends boolean>
   = T extends TCyclic<infer Defs extends TProperties, infer Ref extends string>
-    ? TCyclic<{ [K in keyof Defs]: TProject<Defs[K], F> }, Ref>
+    ? TCyclic<{ [K in keyof Defs]: TProject<Defs[K], F, Sealed> }, Ref>
     : T extends TDependent<infer If extends TSchema, infer Then extends TSchema, infer Else extends TSchema>
-      ? TDependent<TProject<If, F>, TProject<Then, F>, TProject<Else, F>>
+      ? TDependent<TProject<If, F, Sealed>, TProject<Then, F, Sealed>, TProject<Else, F, Sealed>>
       : T extends TUnion<infer Types extends TSchema[]>
-        ? TUnion<{ [K in keyof Types]: TProject<Types[K], F> }>
+        ? TUnion<{ [K in keyof Types]: TProject<Types[K], F, Sealed> }>
         : T extends TIntersect<infer Types extends TSchema[]>
-          ? TIntersect<{ [K in keyof Types]: TProjectMember<Types[K], F, TCutKeys<Types, F>> }>
+          ? TIntersect<{ [K in keyof Types]: TProjectMember<Types[K], F, Sealed, TCutKeys<Types, F, Sealed>> }>
           : T extends TObject<infer P extends TProperties>
-            ? TObject<TProjectProps<P, F>>
+            ? TObject<TProjectProps<P, F, Sealed>>
             : T extends TTuple<infer Types extends TSchema[]>
-              ? TTuple<{ [K in keyof Types]: TProjectProp<Types[K], F> }>
+              ? TTuple<{ [K in keyof Types]: TProjectProp<Types[K], F, Sealed> }>
               : T extends TRest<infer S extends TSchema>
-                ? TRest<TProject<S, F>>
+                ? TRest<TProject<S, F, Sealed>>
                 : T extends TRecord<infer K extends string, infer V extends TSchema>
-                  ? TRecord<K, TProject<V, F>>
+                  ? TRecord<K, TProject<V, F, Sealed>>
                   : T extends TArray<infer I extends TSchema>
-                    ? TArray<TProject<I, F>>
+                    ? TArray<TProject<I, F, Sealed>>
                     : T
 
 // Intersection members describe one value: a key one member marks is cut
 // from all of them at runtime, so it leaves every member's static shape too.
-type TCutKeys<Types extends TSchema[], F extends Flag> = {
-  [I in keyof Types]: Types[I] extends TObject<infer P extends TProperties>
-    ? { [K in keyof P]: P[K] extends Record<F, true> ? K : never }[keyof P]
-    : never
+// A sealed projection member is neither projected nor a source of cuts.
+type TCutKeys<Types extends TSchema[], F extends Flag, Sealed extends boolean> = {
+  [I in keyof Types]: Sealed extends true
+    ? Types[I] extends TProjection ? never : TMarkedKeys<Types[I], F>
+    : TMarkedKeys<Types[I], F>
 }[number]
-type TProjectMember<T extends TSchema, F extends Flag, Cut extends PropertyKey>
+type TMarkedKeys<T extends TSchema, F extends Flag> = T extends TObject<infer P extends TProperties>
+  ? { [K in keyof P]: P[K] extends Record<F, true> ? K : never }[keyof P]
+  : never
+type TProjectMember<T extends TSchema, F extends Flag, Sealed extends boolean, Cut extends PropertyKey>
   = [Cut] extends [never]
-    ? TProject<T, F>
-    : T extends TObject<infer P extends TProperties>
-      ? TObject<Omit<TProjectProps<P, F>, Cut>>
-      : TProject<T, F>
+    ? TProject<T, F, Sealed>
+    : Sealed extends true
+      ? T extends TProjection ? TCutSealed<T, Cut> : TCutMember<T, F, Sealed, Cut>
+      : TCutMember<T, F, Sealed, Cut>
+// A sealed member keeps its own shape, minus the keys other members mark.
+type TCutSealed<T extends TSchema, Cut extends PropertyKey>
+  = T extends TObject<infer P extends TProperties> ? TObject<Omit<P, Cut>> : T
+type TCutMember<T extends TSchema, F extends Flag, Sealed extends boolean, Cut extends PropertyKey>
+  = T extends TObject<infer P extends TProperties>
+    ? TObject<Omit<TProjectProps<P, F, Sealed>, Cut>>
+    : TProject<T, F, Sealed>
 
 // The phantom twin of the runtime mode tag: it marks a schema as "already a
 // projection" so TValidated can tell one from a full schema. Type-level only —
@@ -114,5 +132,6 @@ export type TRead<T extends TSchema> = TProject<T, 'writeOnly'> & TProjection
 // What validate() and ~standard.validate() actually check, mirroring
 // targetOf(): a projection validates as itself, any other schema against its
 // write projection — inputs are the common case, and the readOnly fields it
-// would strip are gone from the result.
-export type TValidated<T extends TSchema> = T extends TProjection ? T : TWrite<T>
+// would strip are gone from the result — with projections nested in it left
+// as they are.
+export type TValidated<T extends TSchema> = T extends TProjection ? T : TProject<T, 'readOnly', true> & TProjection

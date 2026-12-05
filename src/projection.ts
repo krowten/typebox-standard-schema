@@ -16,6 +16,8 @@ export type Mode = 'read' | 'write'
 // Symbol never would. Type.Optional(Type.Read(User)) needs the mode to
 // survive that internal clone to keep validating as a read projection.
 const modeKey = '~standard-mode'
+// Set on the root of a projection the caller asked for (see recordOrigin).
+const rootKey = '~standard-projection-root'
 
 // Set on every projected object node that lost properties: the keys the
 // projection cut there. Validation deletes exactly these from the data (see
@@ -77,6 +79,12 @@ const origins = new WeakMap<TSchema, Origin>()
 
 export function recordOrigin(projection: TSchema, origin: Origin): TSchema {
   origins.set(projection, origin)
+  // The root of a projection the caller asked for (Type.Read/Type.Write or a
+  // reshape of one), as opposed to its inner nodes, which carry the mode too.
+  // A property rather than the WeakMap entry, so typebox's clones
+  // (Type.Optional, Type.Partial of a parent) keep it.
+  if (modeOf(projection))
+    Object.defineProperty(projection, rootKey, { value: true, enumerable: false, configurable: true, writable: true })
   return projection
 }
 
@@ -408,19 +416,34 @@ function withOverrides(schema: TSchema, overrides: Record<string, unknown>): TSc
 // Memoized per node within one pass: a subschema shared by several parents
 // (a DAG) is projected once and stays shared, instead of multiplying with
 // every path that reaches it.
-function project(schema: TSchema, mode: Mode, done = new Map<TSchema, TSchema>()): TSchema {
+//
+// `sealed` leaves nested projections as they are: an explicit Type.Read/
+// Type.Write (or a reshape of one) nested in a full schema is final for its
+// subtree when the full schema validates as its implicit target (see
+// targetOf). Only the root of a projection counts (see recordOrigin) — the
+// node the static types brand. Its inner nodes carry the mode too, but once
+// lifted out of it (Type.Composite merges them, or a caller reaches for
+// .properties) they are plain content again, projected like the rest.
+function isProjectionRoot(schema: unknown): boolean {
+  const node = schema as Record<string, unknown> | null
+  return typeof node === 'object' && node !== null && node[modeKey] !== undefined && node[rootKey] === true
+}
+
+function project(schema: TSchema, mode: Mode, done = new Map<TSchema, TSchema>(), sealed = false): TSchema {
   const known = done.get(schema)
   if (known)
     return known
   const flag = mode === 'write' ? 'readOnly' : 'writeOnly'
   const { overrides, composite, dropped } = rebuildChildren(schema, {
-    next: child => project(child, mode, done),
+    next: child => sealed && isProjectionRoot(child) ? child : project(child, mode, done, sealed),
     keep: property => !(property as Record<string, unknown>)?.[flag],
   })
   let projected = schema
   if (composite) {
     unrequireCutInAllOf(schema as Record<string, any>, overrides)
     projected = tag(cloneWith(schema, overrides), mode)
+    // A nested projection projected again is an inner node of this one now.
+    delete (projected as unknown as Record<string, unknown>)[rootKey]
     if (dropped.length) {
       setExcluded(projected, [...new Set([...excludedOf(schema), ...dropped])])
       const node = schema as Record<string, any>
@@ -590,8 +613,19 @@ export function tag(projection: TSchema, mode: Mode): TSchema {
 
 // The validation target for a schema: a projection obtained from
 // Type.Read/Type.Write validates as itself; a full schema validates against
-// its write projection (inputs are the common case).
+// its write projection (inputs are the common case), except that projections
+// nested in it keep their own shape: Type.Array(Type.Read(User)) is a list of
+// read-shaped users, not of users with readOnly fields cut twice. An explicit
+// Type.Read/Type.Write around the whole tree still projects every node, so a
+// writeOnly field never survives a read projection.
+const implicit = new WeakMap<TSchema, TSchema>()
+
 export function targetOf(schema: TSchema): TSchema {
   const mode = (schema as unknown as Record<string, unknown>)[modeKey] as Mode | undefined
-  return mode ? schema : projectionOf(schema, 'write')
+  if (mode)
+    return schema
+  let target = implicit.get(schema)
+  if (!target)
+    implicit.set(schema, target = tag(rootOf(project(schema, 'write', new Map(), true), schema), 'write'))
+  return target
 }

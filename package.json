@@ -1,7 +1,7 @@
 {
   "name": "typebox-standard-schema",
   "type": "module",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Standard Schema and Standard JSON Schema for TypeBox 1.x, with readOnly/writeOnly request and response projections",
   "author": {
     "name": "krowten",

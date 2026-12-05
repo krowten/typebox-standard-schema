@@ -98,8 +98,7 @@ export const NewNote = Type.Write(Note)
 export const NotePatch = Type.Partial(NewNote)
 export const NoteView = Type.Read(Note)
 
-// Project the whole page, not just its items: a new object around
-// Type.Read(Note) would be a full schema again, read as its write shape.
+// The whole page is a read shape: notes keep their id and timestamps.
 export const NotePage = Type.Read(Type.Object({
   page: Type.Integer(),
   items: Type.Array(Note),
@@ -131,7 +130,7 @@ A cut field is not only missing from the type: a client that sends `id` with a n
 
 `NotePatch` uses `Type.Partial`, which [removes defaults](./projections.md#partial-updates) as it makes fields optional. Without that, a PATCH of only the title would come back from validation with `body: ''` and `pinned: false` filled in, and would erase both.
 
-`NotePage` projects the whole page with `Type.Read`, rather than putting `NoteView` inside a new `Type.Object`. A new object around a projection is a full schema again, and a full schema is read as its write shape: `Type.Object({ items: Type.Array(NoteView) })` would validate, and describe in OpenAPI, notes without their `id` and timestamps. See [Nesting projections](./projections.md#nesting-projections).
+`NotePage` projects the whole page with `Type.Read`. `Type.Object({ page: Type.Integer(), items: Type.Array(NoteView) })` would describe the same thing: a projection nested in a full schema [keeps its own shape](./projections.md#nesting-projections).
 
 `NoteSearch` describes the query string. Query values arrive as strings; validation [converts](./validation.md#pipeline) `'2'` to `2` and `'true'` to `true`, and fills in `page` and `limit` when they are absent.
 

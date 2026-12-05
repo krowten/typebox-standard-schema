@@ -18,7 +18,7 @@ const Post = Type.Object(
 )
 ```
 
-To nest a read shape, project the outer schema rather than the inner one: `Type.Read(Type.Object({ author: User }))`, not `Type.Object({ author: Type.Read(User) })`. The second is a full schema again and is read as its write shape; see [Nesting projections](./projections.md#nesting-projections).
+A projection nests like any schema and keeps its shape there: in `Type.Object({ author: Type.Read(User) })` the author keeps `id`, while a `readOnly` field of the outer object is cut as usual. To read the whole tree, project the outer schema: `Type.Read(Type.Object({ author: User }))`. See [Nesting projections](./projections.md#nesting-projections).
 
 `$id` survives projections, so a doc generator can walk any schema tree, extract every node carrying an `$id` into named components (OpenAPI, GraphQL, OpenRPC — whatever the target), and replace occurrences with links.
 
@@ -39,7 +39,7 @@ const Draft = Type.Override(Post, { title: Type.Optional(Type.String()) })
 
 The difference matters because an intersection is a real one. Intersect `title: string` with `title: number` and the field becomes `never` — `{"not":{}}` in the JSON — while `properties` and `required` still list it, so nothing looks wrong until every value is rejected. A compatible replacement narrows instead, and one that re-declares a field drops the base's constraints on it. `Type.Override` omits the fields first, so each of those is a plain replacement.
 
-Both accept projections and schemas passed through [`adopt`](./adopting.md). `Type.Composite([Type.Read(User), Extra])` keeps the read cuts, nested ones included, in a new full schema (validated as its write shape, like anything built around a projection). `Type.Override(Type.Read(User), { ... })` stays the read projection, like `Type.Pick` and `Type.Partial` of one: it is `Type.Read` of the overridden `User`, so a new field marked `Type.Writeonly` is cut as well. Members should be object schemas; a union of objects distributes (`Composite([A | B, C])` is `A & C | B & C`). A member of any other kind — `Type.String()`, say — is dropped by TypeBox's evaluation without an error, so don't rely on it.
+Both accept projections and schemas passed through [`adopt`](./adopting.md). `Type.Composite([Type.Read(User), Extra])` keeps the read cuts, nested ones included, in a new full schema validated as its write shape: the projection is merged away, so `id` is cut as well. For a read shape, project the merge: `Type.Read(Type.Composite([User, Extra]))`. `Type.Override(Type.Read(User), { ... })` stays the read projection, like `Type.Pick` and `Type.Partial` of one: it is `Type.Read` of the overridden `User`, so a new field marked `Type.Writeonly` is cut as well. Members should be object schemas; a union of objects distributes (`Composite([A | B, C])` is `A & C | B & C`). A member of any other kind — `Type.String()`, say — is dropped by TypeBox's evaluation without an error, so don't rely on it.
 
 Options (`$id`, `title`, `description`, any schema keyword) go on the resulting object. Nothing else carries over from the inputs' own options: `Type.Override(User, { ... })` does not keep `User`'s `$id` or `title`, so pass them again if the result needs them. The exception is a named projection (`Type.Read(User, { $id: 'UserOut' })`), which keeps its own options through `Type.Override` and the reshapes; options you pass to the call win over them.
 

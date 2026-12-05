@@ -1277,6 +1277,68 @@ describe('cuts survive whatever a projection is built into', () => {
   })
 })
 
+describe('a projection nested in a full schema keeps its own shape', () => {
+  const User = Type.Object({ id: Type.Readonly(Type.String()), email: Type.String(), password: Type.Writeonly(Type.String()) })
+  const row = { id: 'i', email: 'e', password: 'p' }
+  const read = { id: 'i', email: 'e' }
+
+  test('in an object, an array, a nullable union and an intersection', () => {
+    expect(parse(Type.Object({ user: Type.Read(User) }), { user: row })).toEqual({ user: read })
+    expect(parse(Type.Array(Type.Read(User)), [row])).toEqual([read])
+    expect(parse(Type.Union([Type.Read(User), Type.Null()]), row)).toEqual(read)
+    expect(parse(Type.Intersect([Type.Read(User), Type.Object({ n: Type.Integer() })]), { ...row, n: 1 })).toEqual({ ...read, n: 1 })
+    expect(parse(Type.Object({ user: Type.Write(User) }), { user: row })).toEqual({ user: { email: 'e', password: 'p' } })
+  })
+
+  test('a reshaped or named projection counts, an inner node lifted out of one does not', () => {
+    expect(parse(Type.Object({ user: Type.Partial(Type.Read(User)) }), { user: row })).toEqual({ user: read })
+    expect(parse(Type.Object({ user: Type.Read(User, { suffix: '/out' }) }), { user: row })).toEqual({ user: read })
+    // typebox clones a schema to make it optional; the clone still counts.
+    expect(parse(Type.Object({ user: Type.Optional(Type.Read(User)) }), { user: row })).toEqual({ user: read })
+    expect(parse(Type.Partial(Type.Object({ user: Type.Read(User) })), { user: row })).toEqual({ user: read })
+    // An inner node of an explicit outer projection is not a root of its own.
+    const Outer = Type.Read(Type.Object({ user: Type.Write(User) }))
+    expect(parse(Type.Object({ user: Outer.properties.user }), { user: row })).toEqual({ user: { email: 'e' } })
+
+    // Composite merges the projection into a new object and the static type
+    // projects its properties again; validation agrees.
+    const Profile = Type.Object({ bio: Type.String(), created: Type.Readonly(Type.String()) })
+    const Author = Type.Object({ id: Type.Readonly(Type.String()), profile: Profile })
+    const Merged = Type.Composite([Type.Read(Author), Type.Object({ n: Type.Integer() })])
+    const merged = parse(Merged, { id: 'i', profile: { bio: 'b', created: 'c' }, n: 1 })
+    expect(merged).toEqual({ profile: { bio: 'b' }, n: 1 })
+    expectTypeOf(merged).toEqualTypeOf<{ profile: { bio: string }, n: number }>()
+  })
+
+  test('readOnly fields outside the nested projection are still cut', () => {
+    const Page = Type.Object({ etag: Type.Readonly(Type.String()), items: Type.Array(Type.Read(User)) })
+
+    expect(parse(Page, { etag: 'x', items: [row] })).toEqual({ items: [read] })
+  })
+
+  test('the static result agrees', () => {
+    const Page = Type.Object({ etag: Type.Readonly(Type.String()), items: Type.Array(Type.Read(User)), owner: Type.Union([Type.Read(User), Type.Null()]) })
+    const result = validate(Page, {})
+    if (result.success)
+      expectTypeOf(result.data).toEqualTypeOf<{ items: { id: string, email: string }[], owner: { id: string, email: string } | null }>()
+    expectTypeOf<Static<typeof Page>>().toHaveProperty('etag')
+  })
+
+  test('an explicit projection around the whole tree still projects every node', () => {
+    expect(parse(Type.Read(Type.Object({ user: Type.Write(User) })), { user: row })).toEqual({ user: { email: 'e' } })
+    expect(parse(Type.Write(Type.Object({ user: Type.Read(User) })), { user: row })).toEqual({ user: { email: 'e' } })
+  })
+
+  test('JSON Schema input and output describe the nested projection as it validates', () => {
+    const List = Type.Array(Type.Read(User))
+    for (const io of ['input', 'output'] as const) {
+      const items = List['~standard'].jsonSchema[io]({ target: 'draft-2020-12' }).items as { properties: object, required: string[] }
+      expect(Object.keys(items.properties)).toEqual(['id', 'email'])
+      expect(items.required).toEqual(['id', 'email'])
+    }
+  })
+})
+
 describe('hand-written JSON Schema shapes are projected too', () => {
   const secretive = { type: 'object', properties: { a: { type: 'string' }, secret: { type: 'string', writeOnly: true } } }
 

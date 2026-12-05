@@ -4,6 +4,30 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org) (0.x — minor may break).
 
+## [0.4.0] — 2026-12-05
+
+### Changed
+
+- **A projection nested in a full schema keeps its own shape.** A full schema
+  validates as its write projection, and that projection used to reach into a
+  nested `Type.Read` as well: `Type.Array(Type.Read(User))`,
+  `Type.Object({ user: Type.Read(User) })` or
+  `Type.Union([Type.Read(User), Type.Null()])` lost `id` and every other
+  `readOnly` field, and `~standard.jsonSchema.output()` forbade them. Now the
+  write projection of a full schema stops at a nested `Type.Read`/`Type.Write`
+  (or a `Partial`/`Required`/`Pick`/`Omit` of one): its users keep `id` and
+  still lose `password`. Validation, `~standard.jsonSchema` and the static
+  types (`validate`, `parse`, `StandardSchemaV1.InferInput`/`InferOutput`)
+  all follow. `readOnly` fields of the outer schema are still cut.
+  - An explicit `Type.Read`/`Type.Write` around the whole tree projects every
+    node as before, so a `writeOnly` field never reaches a read result.
+  - `Type.Composite` and `Type.Evaluate` merge a projection into a new object,
+    which is projected as a whole, as before. Project the merge instead:
+    `Type.Read(Type.Composite([User, Extra]))`.
+  - **Upgrading:** a request body that nests `Type.Read(X)` now accepts and
+    keeps a client-supplied `readOnly` field inside it. Nest `X` or
+    `Type.Write(X)` in input schemas.
+
 ## [0.3.0] — 2026-12-03
 
 ### Security

@@ -60,13 +60,13 @@ const variants: Variant[] = [
   { name: 'partial read', schema: s => Type.Partial(Type.Read(s)), shape: (_, v) => v, source: s => `Type.Partial(Type.Read(${s}))` },
   {
     name: 'nested read',
-    // A schema built around a projection is a full schema again: validated
-    // as its write projection, which cuts readOnly fields too.
+    // A full schema built around a projection validates as its write
+    // projection, but the nested projection keeps its own shape.
     schema: s => Type.Object({ x: Type.Read(s) }),
-    shape: (_, v) => Type.Write(v),
+    shape: (_, v) => v,
     source: s => `Type.Object({ x: Type.Read(${s}) })`,
     wrap: input => ({ x: input }),
-    cut: ['readOnly', 'writeOnly'],
+    cut: ['writeOnly'],
   },
 ]
 

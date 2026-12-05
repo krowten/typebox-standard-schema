@@ -21,23 +21,24 @@ const PublicUser = Type.Read(User) // { id, email }
 
 ## Nesting projections
 
-A projection stays a projection only at the top. A schema built around one, such as `Type.Object({ user: Type.Read(User) })` or `Type.Array(Type.Read(User))`, is a new full schema, and a full schema is validated and described as its **write** shape. The write projection removes `readOnly` fields wherever they are marked, including inside the read projection you nested, so a response schema built this way loses exactly the `id` and timestamps it was meant to show:
+A projection nested in a full schema keeps its own shape. `Type.Object({ user: Type.Read(User) })`, `Type.Array(Type.Read(User))` and `Type.Union([Type.Read(User), Type.Null()])` are full schemas, validated and described as their write shape, but the write projection stops at the nested `Type.Read`: its users keep `id` and lose `password`.
 
 ```ts
 const UserList = Type.Object({ total: Type.Integer(), items: Type.Array(Type.Read(User)) })
-validate(UserList, { total: 1, items: [{ id: 'u1', email: 'a@b.co' }] })
-// → { success: true, data: { total: 1, items: [{ email: 'a@b.co' }] } } — id is gone
+validate(UserList, { total: 1, items: [{ id: 'u1', email: 'a@b.co', password: 'secret123' }] })
+// → { success: true, data: { total: 1, items: [{ id: 'u1', email: 'a@b.co' }] } }
 ```
 
-Project the outer schema instead, around the full `User`:
+A `readOnly` field of the outer schema itself is still cut, as in any full schema. `~standard.jsonSchema` and the static type follow the same rule. Projecting the whole tree gives the same items: `Type.Read(Type.Object({ total: Type.Integer(), items: Type.Array(User) }))`.
 
-```ts
-const UserList = Type.Read(Type.Object({ total: Type.Integer(), items: Type.Array(User) }))
-validate(UserList, { total: 1, items: [{ id: 'u1', email: 'a@b.co' }] })
-// → items keep their id; any password is removed
-```
+What counts as a nested projection is the schema `Type.Read` or `Type.Write` returned, with or without options, and `Type.Partial`, `Type.Required`, `Type.Pick` or `Type.Omit` of one, wherever it sits: an object property, an array, a union or intersection member, a record value, a `Type.Cyclic` definition. A part taken out of a projection does not count:
 
-The same goes for `~standard.jsonSchema`: `output()` of the first `UserList` describes items without `id`, and forbids it. Nesting `Type.Write(...)` has no such problem, since the outer write projection cuts the same fields again. The rule is in full under [Targets and parse](./validation.md#targets-and-parse).
+- `Type.Composite([Type.Read(User), Extra])` and `Type.Evaluate` of an intersection merge the members into one new object, which is projected as a whole: `id` is cut from it (`password` stays cut). Project the merged schema instead: `Type.Read(Type.Composite([User, Extra]))`.
+- `Type.Read(User).properties.profile` placed in another schema is projected with that schema. Nest `Type.Read(Profile)` instead.
+
+An explicit projection around the tree projects every node, nested projections included, so a `writeOnly` field never reaches a read result: `Type.Read(Type.Object({ user: Type.Write(User) }))` keeps neither `id` nor `password`.
+
+Keep nested `Type.Read` out of request bodies. A read shape declares `id`, so a client-supplied `id` inside it is accepted and kept; nest `User` or `Type.Write(User)` there.
 
 ## Named projections
 
