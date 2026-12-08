@@ -21,7 +21,7 @@ import type { TSchema } from 'typebox'
 import type { Validator } from 'typebox/compile'
 import OriginalType from 'typebox'
 import { Compile } from 'typebox/compile'
-import Value from 'typebox/value'
+import Value, { DecodeUnsafe } from 'typebox/value'
 import { compiledCache } from './format'
 
 export type Defs = Readonly<Record<string, TSchema>>
@@ -375,7 +375,7 @@ function convertWith(memo: Memo): Stage {
       // A branch that trims has its say even when the raw value already
       // passes: '  ' must not slip through a String({ trim, minLength: 1 })
       // because it is a string as it stands.
-      const trimming = trimsBelow(schema)
+      const trimming = trimsWith(schema, defs)
       if (!trimming && branches.some(branch => check(branch, defs, value)))
         return value
       let trimmed: unknown
@@ -387,7 +387,7 @@ function convertWith(memo: Memo): Stage {
         // untrimmed one would pass through the trimming branch otherwise.
         if (check(trimming ? branch : schema, defs, candidate))
           return candidate
-        if (trimmed === undefined && candidate !== value && trimsBelow(branch))
+        if (trimmed === undefined && candidate !== value && trimsWith(branch, defs))
           trimmed = candidate
       }
       return trimmed ?? value
@@ -441,20 +441,43 @@ function fallbackOf(schema: TSchema): unknown {
   return typeof fallback === 'function' ? (fallback as () => unknown)() : structuredClone(fallback)
 }
 
-// Whether a schema trims a string anywhere in it (`trim: true` on a node).
-const trimming = new WeakMap<object, boolean>()
-
-export function trimsBelow(schema: unknown): boolean {
-  if (typeof schema !== 'object' || schema === null)
-    return false
-  let found = trimming.get(schema)
-  if (found === undefined) {
-    trimming.set(schema, false)
-    const node = schema as Node
-    found = node.trim === true
-      || Object.entries(node).some(([key, child]) => !dataKeywords.has(key) && trimsBelow(child))
-    trimming.set(schema, found)
+// Whether a node, or anything written under it, passes `test`. $refs are not
+// followed. A schema whose objects loop back on themselves counts as "yes"
+// for the loop: a wrong yes costs time, a wrong no a skipped stage.
+function anyBelow(test: (node: Node) => boolean): (schema: unknown) => boolean {
+  const memo = new WeakMap<object, boolean>()
+  const below = (schema: unknown): boolean => {
+    if (typeof schema !== 'object' || schema === null)
+      return false
+    let found = memo.get(schema)
+    if (found === undefined) {
+      memo.set(schema, true)
+      const node = schema as Node
+      found = test(node) || Object.entries(node).some(([key, child]) => !dataKeywords.has(key) && below(child))
+      memo.set(schema, found)
+    }
+    return found
   }
+  return below
+}
+
+// Whether a schema trims a string anywhere in it (`trim: true` on a node,
+// its own $defs included).
+export const trimsBelow = anyBelow(node => node.trim === true)
+
+const refersBelow = anyBelow(node => typeof node.$ref === 'string')
+const definitionsTrim = new WeakMap<Defs, boolean>()
+
+// trimsBelow() for a schema inside a Type.Cyclic: a $ref under it may lead
+// to a definition that trims.
+function trimsWith(schema: unknown, defs: Defs): boolean {
+  if (trimsBelow(schema))
+    return true
+  if (!refersBelow(schema))
+    return false
+  let found = definitionsTrim.get(defs)
+  if (found === undefined)
+    definitionsTrim.set(defs, found = Object.values(defs).some(trimsBelow))
   return found
 }
 
@@ -470,23 +493,8 @@ function entriesOf(properties: Record<string, TSchema>): [string, TSchema][] {
 
 // Whether Default can change anything under a schema: a `default` on it or
 // below it, or a $ref that may lead to one. Everything else comes back as it
-// went in, so it is not walked. A schema whose objects loop back on
-// themselves counts as "may" for the loop.
-const defaulting = new WeakMap<object, boolean>()
-
-function defaultsBelow(schema: unknown): boolean {
-  if (typeof schema !== 'object' || schema === null)
-    return false
-  let found = defaulting.get(schema)
-  if (found === undefined) {
-    defaulting.set(schema, true)
-    const node = schema as Node
-    found = 'default' in node || typeof node.$ref === 'string'
-      || Object.entries(node).some(([key, child]) => !dataKeywords.has(key) && defaultsBelow(child))
-    defaulting.set(schema, found)
-  }
-  return found
-}
+// went in, so it is not walked.
+const defaultsBelow = anyBelow(node => 'default' in node || typeof node.$ref === 'string')
 
 function defaultWith(memo: Memo): Stage {
   // fill() skips what walk() need not see; walk() recurses through fill().
@@ -594,6 +602,67 @@ function defaultWith(memo: Memo): Stage {
     return value
   })
   return fill
+}
+
+// Decode: every Type.Codec value replaced by what its decode callback
+// returns, after the rules of typebox's DecodeUnsafe, which writes into the
+// value it is given. The validated value may share objects with the caller's
+// data, so this one copies what it changes instead, and nothing else: values
+// under Type.Unknown, class instances included, come back as they are.
+function decodeWith(memo: Memo): Stage {
+  const decode: Stage = memoized(memo, (schema, value, defs) => {
+    const node = schema as Node
+    const kind = kindOf(schema)
+    // DecodeUnsafe decodes an intersection on clones of the value, member by
+    // member, and merges them: nothing of the value is written to.
+    if (kind === 'Intersect')
+      return DecodeUnsafe(defs, schema, value)
+    let out = value
+    if (typeof node.$ref === 'string' && (kind === 'Cyclic' || kind === 'Ref')) {
+      const target = defs[node.$ref]
+      if (target)
+        out = decode(target, value, defs)
+    }
+    else if (kind === 'Union') {
+      const branch = ((node.anyOf as TSchema[]) ?? []).find(branch => check(branch, defs, value))
+      if (branch)
+        out = decode(branch, value, defs)
+    }
+    else if ((kind === 'Array' || kind === 'Tuple') && Array.isArray(value)) {
+      const items = kind === 'Tuple' ? (node.items as TSchema[] | undefined) ?? [] : undefined
+      const length = items ? Math.min(items.length, value.length) : value.length
+      let copy: unknown[] | undefined
+      for (let index = 0; index < length; index++) {
+        const next = decode(items ? items[index]! : node.items as TSchema, value[index], defs)
+        if (next !== value[index])
+          (copy ??= value.slice())[index] = next
+      }
+      out = copy ?? value
+    }
+    else if ((kind === 'Object' || kind === 'Record') && isDictionary(value)) {
+      const fields = value as Record<string, unknown>
+      const properties = kind === 'Object' && isDictionary(node.properties) ? node.properties as Record<string, TSchema> : {}
+      const patterns = kind === 'Record' ? patternsOf(node) : []
+      let copy: Record<string, unknown> | undefined
+      for (const key of Object.keys(fields)) {
+        const target = Object.hasOwn(properties, key) ? properties[key] : patterns.find(([pattern]) => pattern.test(key))?.[1]
+        // An optional property set to undefined is no value to decode.
+        if (!target || (fields[key] === undefined && '~optional' in target))
+          continue
+        const next = decode(target, fields[key], defs)
+        if (next !== fields[key])
+          define(copy ??= copyOf(fields), key, next)
+      }
+      out = copy ?? value
+    }
+    const codec = node['~codec'] as { decode: (value: unknown) => unknown } | undefined
+    return codec ? codec.decode(out) : out
+  })
+  return decode
+}
+
+export function decode(schema: TSchema, value: unknown): unknown {
+  return decodeWith(new Map())(schema, value, Object.create(null))
 }
 
 export function convert(schema: TSchema, value: unknown): unknown {

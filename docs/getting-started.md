@@ -29,7 +29,7 @@ typebox is a regular dependency of this package — don't install it separately,
 ## Requirements
 
 - **ES modules only.** The package ships one ESM build and no CommonJS one: use `import`, or `await import()` from CommonJS code. Bundlers (Vite, webpack, esbuild, Rollup) handle it as usual.
-- **Runtimes:** Node.js 18 or later, Bun, Deno, and current browsers. It needs `structuredClone` (used for data whose reading throws), which all of them have, and nothing Node-specific, so it also runs in edge runtimes and in the browser for form validation.
+- **Runtimes:** Node.js 18 or later, Bun, Deno, and current browsers. It needs `structuredClone` (used to copy data whose reading throws, when the data holds something other than plain objects and arrays), which all of them have, and nothing Node-specific, so it also runs in edge runtimes and in the browser for form validation.
 - **Validators are compiled to JavaScript functions** the first time a schema validates. Where generating code is forbidden (a strict Content Security Policy without `'unsafe-eval'`, Cloudflare Workers), TypeBox detects it and interprets the schema instead: same results, slower.
 - **TypeScript 5 or later** if you use TypeScript. It is an optional peer dependency: plain JavaScript works too, without the static types.
 

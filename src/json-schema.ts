@@ -89,8 +89,14 @@ function mapChildren(node: Node, f: (child: Node) => Node, skip: readonly string
   return out
 }
 
-// JSON pointer escaping for a definition name (RFC 6901), plus the inverse.
-const encodeName = (name: string): string => name.replaceAll('~', '~0').replaceAll('/', '~1')
+// JSON pointer escaping for a definition name (RFC 6901), then percent-
+// encoding for what a URI fragment can't hold ('#', '%', spaces, non-ASCII),
+// plus the inverse.
+function encodeName(name: string): string {
+  const escaped = name.replaceAll('~', '~0').replaceAll('/', '~1')
+  return escaped.replace(/[^\w\-.~!$&'()*+,;=:@?]/gu, encodeURIComponent)
+}
+
 function decodeName(name: string): string {
   let decoded = name
   try {
@@ -480,6 +486,7 @@ function inline(node: Node, defs: Record<string, Node>, stack: string[]): Node {
 }
 
 const computedDefault = '\u0000typebox-standard-schema:computed-default'
+const dataKeys = new Set(['default', 'const', 'enum', 'examples'])
 
 // A projection cut these keys from an object that still accepts additional
 // properties, which is every object without `additionalProperties: false`
@@ -591,20 +598,37 @@ export function emitJsonSchema(schema: object, io: JsonSchemaIo, options: JsonSc
   // placeholder so its property still counts as defaulted, and is dropped below.
   let plain: unknown
   try {
-    plain = JSON.parse(JSON.stringify(schema, (key, value) => {
-      if (key === 'default' && typeof value === 'function')
-        return computedDefault
-      // A bigint has no JSON form. As data (a default, a const, an enum or
-      // examples entry) it is written the way it travels, a decimal string;
-      // as a bound (minimum, multipleOf) of a string schema it means nothing.
-      if (typeof value === 'bigint')
-        return /^(?:default|const|\d+)$/.test(key) ? String(value) : undefined
-      // Validation-only options: `trim: true` and a string errorMessage (a
-      // function one has no JSON form anyway). A property named `trim` or
-      // `errorMessage` is a schema, an object, and stays.
-      if ((key === 'trim' && typeof value === 'boolean') || (key === 'errorMessage' && typeof value !== 'object'))
+    // Objects under a data keyword are data, written as they are; objects
+    // under properties, $defs and the like map names to schemas — a property
+    // named `default` or `trim` is a schema.
+    const data = new WeakSet<object>()
+    const maps = new WeakSet<object>()
+    plain = JSON.parse(JSON.stringify(schema, function (this: object, key: string, value: unknown) {
+      const named = maps.has(this)
+      let out: unknown
+      if (!named && key === 'default' && typeof value === 'function') {
+        out = computedDefault
+      }
+      else if (data.has(this) || (!named && dataKeys.has(key))) {
+        // A bigint has no JSON form: as data it is written the way it
+        // travels, a decimal string.
+        out = typeof value === 'bigint' ? String(value) : value
+        if (typeof out === 'object' && out !== null)
+          data.add(out)
+        return out
+      }
+      // A bigint bound (minimum, multipleOf) means nothing on the string a
+      // bigint travels as. `trim: true` and a string errorMessage are
+      // validation-only (a function one has no JSON form anyway).
+      else if (typeof value === 'bigint' || (key === 'trim' && typeof value === 'boolean') || (key === 'errorMessage' && typeof value !== 'object')) {
         return undefined
-      return io === 'output' ? forbidCutKeys(value) : value
+      }
+      else {
+        out = io === 'output' ? forbidCutKeys(value) : value
+      }
+      if (!named && (schemaMaps as readonly string[]).includes(key) && typeof out === 'object' && out !== null)
+        maps.add(out)
+      return out
     }))
   }
   catch (error) {

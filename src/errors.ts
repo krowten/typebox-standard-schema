@@ -28,8 +28,10 @@ export type SchemaError = {
   instancePath: string
   params: Record<string, unknown>
   message: string
-  // The node whose rule failed: where a custom errorMessage is looked up.
+  // The node whose rule failed: where a custom errorMessage is looked up,
+  // with the definitions its $refs resolve against.
   schema?: TSchema
+  defs?: Defs
 }
 
 type Node = Record<string, unknown>
@@ -64,7 +66,7 @@ function shallowOf(schema: TSchema): TSchema {
 function own(checked: TSchema, defs: Defs, value: unknown, path: string, out: SchemaError[], node: TSchema = checked): void {
   for (const error of Value.Errors(defs as Record<string, TSchema>, checked, value) as unknown as (SchemaError & { schemaPath?: string })[]) {
     const { schemaPath, ...rest } = error
-    out.push({ ...rest, instancePath: path + error.instancePath, schema: at(node, schemaPath) })
+    out.push({ ...rest, instancePath: path + error.instancePath, schema: at(node, schemaPath), defs })
   }
 }
 

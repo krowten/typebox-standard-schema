@@ -41,6 +41,11 @@ describe('custom error messages', () => {
     expect(issuesOf(Form, {})).toEqual([{ keyword: 'required', message: 'Enter your name', params: { missingProperty: 'name' }, path: ['name'] }])
   })
 
+  test('a missing field defined through a Type.Ref gets its definition\'s message', () => {
+    const Row = Type.Cyclic({ Name: Type.String({ errorMessage: 'Enter a name' }), Row: Type.Object({ name: Type.Ref('Name') }) }, 'Row')
+    expect(issuesOf(Row, {})).toEqual([{ keyword: 'required', message: 'Enter a name', params: { missingProperty: 'name' }, path: ['name'] }])
+  })
+
   test('a function errorMessage runs on every validation and sees the issue', () => {
     let language = 'en'
     const Form = Type.Object({
@@ -100,6 +105,15 @@ describe('trim', () => {
     expect(validate(Field, { note: null })).toEqual({ success: true, data: { note: null } })
   })
 
+  test('a union branch that trims through a $ref is not passed by the untrimmed string', () => {
+    const Row = Type.Cyclic({
+      Name: Type.String({ trim: true, minLength: 1 }),
+      Row: Type.Object({ name: Type.Union([Type.Ref('Name'), Type.Null()]) }),
+    }, 'Row')
+    expect(issuesOf(Row, { name: '  ' })[0]).toMatchObject({ keyword: 'minLength', path: ['name'] })
+    expect(validate(Row, { name: ' x ' })).toEqual({ success: true, data: { name: 'x' } })
+  })
+
   test('inside arrays and through projections', () => {
     const Tags = Type.Object({ id: Type.Readonly(Type.String()), tags: Type.Array(Type.String({ trim: true })) })
     expect(validate(Tags, { id: 'x', tags: [' a', 'b '] })).toEqual({ success: true, data: { tags: ['a', 'b'] } })
@@ -151,6 +165,14 @@ describe('undeclared keys are dropped from the result', () => {
     const S = Type.Dependent(Type.Object({ kind: Type.Literal('a') }), Type.Object({ n: Type.Number() }), Type.Object({ m: Type.Number() }))
     expect(validate(S, { kind: 'a', n: 1, x: 0 })).toEqual({ success: true, data: { kind: 'a', n: 1 } })
     expect(validate(S, { kind: 'b', m: 1, x: 0 }) as unknown).toEqual({ success: true, data: { kind: 'b', m: 1 } })
+  })
+
+  test('a `contains` tests items without closing them, whatever the other items hold', () => {
+    const List = Type.Array(Type.Unknown(), { contains: Type.Object({ a: Type.Number() }) })
+    expect(validate(List, [{ a: 1, x: 1 }])).toEqual({ success: true, data: [{ a: 1, x: 1 }] })
+    expect(validate(List, [{ a: 1, x: 1 }, { a: 2 }])).toEqual({ success: true, data: [{ a: 1, x: 1 }, { a: 2 }] })
+    const Closed = Type.Array(Type.Object({ a: Type.Number() }), { contains: Type.Object({ a: Type.Literal(1) }) })
+    expect(validate(Closed, [{ a: 1, x: 1 }, { a: 2 }])).toEqual({ success: true, data: [{ a: 1 }, { a: 2 }] })
   })
 
   test('a read projection of a database row returns the declared columns only', () => {

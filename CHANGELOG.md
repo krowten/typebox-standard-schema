@@ -16,8 +16,10 @@ All notable changes to this package are documented here. The format follows
   { name: 'x', role: 'admin' })` used to return `role` too, which a handler
   spreading the result into a database call would pass on. Declarations add
   up across intersection members, the union variants the value matches and
-  the `Type.Dependent` branch taken. **Upgrading:** where undeclared keys are
-  wanted, say so with `additionalProperties: true`.
+  the `Type.Dependent` branch taken; a `contains` only tests the items and
+  drops nothing. A `Type.Record` with a key pattern (`Type.Number()` keys)
+  drops the keys its pattern doesn't match. **Upgrading:** where undeclared
+  keys are wanted, say so with `additionalProperties: true`.
 - **`Type.Codec` values are decoded by validation.** `validate`, `parse` and
   `~standard.validate` return what the decode callbacks make of the checked
   value, and the output type says so; they used to return the encoded value,
@@ -41,7 +43,9 @@ All notable changes to this package are documented here. The format follows
   every place it occurs becomes a `$ref` to it, as Zod, Valibot and ArkType
   emit named types. It used to stay inline, named at its first occurrence
   only. Two different shapes under one name are numbered (`User`, `User_2`);
-  `keepIds: false` still inlines everything unnamed.
+  `keepIds: false` still inlines everything unnamed. A definition name a URI
+  fragment cannot hold (`#`, `%`, a space, non-ASCII) is percent-encoded in
+  its `$ref`; it used to be written raw.
 - **`Type.BigInt` has a JSON Schema** instead of an error: a decimal string,
   `{ type: 'string', pattern: '^-?[0-9]+$', 'x-native-type': 'bigint' }`.
   Validation converts a decimal string or an exact integer number to a

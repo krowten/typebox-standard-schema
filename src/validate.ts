@@ -8,8 +8,7 @@ import type { StandardProps } from './standard'
 import type { InferOutput } from './types'
 import OriginalType from 'typebox'
 import { Compile } from 'typebox/compile'
-import { DecodeUnsafe } from 'typebox/value'
-import { applyDefaults, convert, liftNested, trimsBelow } from './coerce'
+import { applyDefaults, convert, decode, liftNested, trimsBelow } from './coerce'
 import { collectErrors } from './errors'
 import { compiledCache } from './format'
 import { emitJsonSchema } from './json-schema'
@@ -94,7 +93,7 @@ function toIssues(errors: SchemaError[], root: unknown): ValidationIssue[] {
           keyword: 'required',
           params: { missingProperty: prop },
           path: [...base, prop],
-        }, propertyOf(e.schema, prop)))
+        }, propertyOf(e.schema, prop, e.defs)))
       }
       continue
     }
@@ -104,21 +103,34 @@ function toIssues(errors: SchemaError[], root: unknown): ValidationIssue[] {
 }
 
 // The schema of a property an object (or an intersection of objects)
-// requires.
-function propertyOf(schema: unknown, key: string): unknown {
+// requires, through a Type.Ref to its definition.
+function propertyOf(schema: unknown, key: string, defs: Defs = {}): unknown {
   if (!isNode(schema))
     return undefined
   const node = schema as Record<string, unknown>
   if (isDictionary(node.properties) && Object.hasOwn(node.properties, key))
-    return node.properties[key]
+    return resolved(node.properties[key], defs)
   if (Array.isArray(node.allOf)) {
     for (const member of node.allOf) {
-      const found = propertyOf(member, key)
+      const found = propertyOf(resolved(member, defs), key, defs)
       if (found)
         return found
     }
   }
   return undefined
+}
+
+// A { $ref } followed to its definition, a few links deep at most (a ref to
+// a ref is rare; a loop of them describes nothing).
+function resolved(schema: unknown, defs: Defs): unknown {
+  let node = schema
+  for (let hops = 0; hops < 8 && isNode(node) && typeof (node as Record<string, unknown>).$ref === 'string'; hops++) {
+    const target = defs[(node as Record<string, unknown>).$ref as string]
+    if (!target)
+      break
+    node = target
+  }
+  return node
 }
 
 // Compiled (JIT) validators, cached per validation target. Schemas are
@@ -130,10 +142,11 @@ const sealedValidators = compiledCache<TSchema, Validator>()
 
 // The schema with additionalProperties: false on every closed object (see
 // isClosed()), compiled: passing it means no undeclared key anywhere the
-// strip would look. `if` and `not` are left as they are — sealing them would
-// change which branch a value takes, or loosen what `not` refuses — and a
-// stricter object in an intersection member or a union variant only makes
-// the check fail, which merely sends the value through the strip.
+// strip would look. `if`, `not` and `contains` are left as they are —
+// sealing them would change which branch a value takes, loosen what `not`
+// refuses, or make an item's keys depend on its neighbours — and a stricter
+// object in an intersection member or a union variant only makes the check
+// fail, which merely sends the value through the strip.
 function sealedFor(twin: TSchema): Validator {
   let validator = sealedValidators().get(twin)
   if (!validator)
@@ -147,6 +160,8 @@ function seal(schema: TSchema, done: Map<TSchema, TSchema>): TSchema {
   let sealed = done.get(schema)
   if (!sealed) {
     const { overrides } = rebuildChildren(schema, { next: child => seal(child, done) })
+    // A `contains` closes nothing (see strip()).
+    delete overrides.contains
     if (isClosed(schema))
       overrides.additionalProperties = false
     done.set(schema, sealed = Object.keys(overrides).length ? cloneWith(schema, overrides) : schema)
@@ -940,6 +955,12 @@ function containsRoots(run: StripRun, roots: Root[], item: unknown): Root[] {
   return out
 }
 
+// Whether a root was reached through a `contains`: the one choice
+// containsRoots() records with the node as its own branch.
+function throughContains(root: Root): boolean {
+  return root.path.some(choice => choice.at === choice.branch)
+}
+
 // A copy that can take any key — '__proto__' included — as an own property.
 function copyOf(source: object): Record<string, unknown> {
   const copy = Object.create(Object.getPrototypeOf(source)) as Record<string, unknown>
@@ -1006,8 +1027,9 @@ function strip(run: StripRun, value: unknown, every: Root[], taken: Root[]): unk
   // Undeclared keys go where a closed object applies and nothing that applies
   // admits them: the declarations of every applying node — intersection
   // members, the variants the value matches, the Dependent branch taken —
-  // add up.
-  const closers = applicable.filter(root => !root.raw && isClosed(root.schema))
+  // add up. A `contains` only tests the items: whether its object closes
+  // one would depend on what the other items hold.
+  const closers = applicable.filter(root => !root.raw && !throughContains(root) && isClosed(root.schema))
   const conditions = all.filter(root => root.raw)
   const undeclared = (key: string): boolean =>
     !conditions.some(root => admits(root, key))
@@ -1349,11 +1371,10 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
     }
     result = judgeData(twin, target, validator, cloned)
   }
-  // Decoding writes the decoded values into the object it is given, and the
-  // result may share objects with the caller's data: decode a copy of it.
-  // A decode callback that throws throws out of validate.
+  // Copy-on-write like every stage before it. A decode callback that throws
+  // throws out of validate.
   if ('value' in result && traitsOf(twin).codecs)
-    return { value: DecodeUnsafe({}, twin, cloneValue(result.value)) }
+    return { value: decode(twin, result.value) }
   return result
 }
 

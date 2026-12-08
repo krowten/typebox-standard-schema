@@ -92,4 +92,43 @@ describe('Type.Codec is decoded by validation', () => {
     parse(Type.Object({ tags: Tags }), input)
     expect(input).toEqual({ tags: 'a,b' })
   })
+
+  test('only what decodes is copied: values under Unknown come back as they are', () => {
+    class Money {
+      #cents: number
+      constructor(cents: number) {
+        this.#cents = cents
+      }
+
+      get cents(): number {
+        return this.#cents
+      }
+    }
+    const meta = new Money(5)
+    const untouched = { a: 1 }
+    const result = parse(Type.Object({ tags: Tags, meta: Type.Unknown(), other: Type.Object({ a: Type.Number() }) }), { tags: 'a', meta, other: untouched })
+    expect(result.meta).toBe(meta)
+    expect(result.other).toBe(untouched)
+  })
+
+  test('a class instance in an object position is decoded on a copy that keeps its prototype', () => {
+    class Row {
+      tags = 'a,b'
+    }
+    const input = new Row()
+    const result = parse(Type.Object({ tags: Tags }), input) as unknown
+    expect(result).toBeInstanceOf(Row)
+    expect((result as { tags: unknown }).tags).toEqual(['a', 'b'])
+    expect(input.tags).toBe('a,b')
+  })
+
+  test('inside records, tuples, intersections and a Type.Cyclic', () => {
+    expect(parse(Type.Record(Type.String(), Tags), { x: 'a,b' })).toEqual({ x: ['a', 'b'] } as never)
+    expect(parse(Type.Tuple([Type.Number(), Tags]), [1, 'a'])).toEqual([1, ['a']] as never)
+    const input = { a: 1, tags: 'a,b' }
+    expect(parse(Type.Intersect([Type.Object({ a: Type.Number() }), Type.Object({ tags: Tags })]), input)).toEqual({ a: 1, tags: ['a', 'b'] } as never)
+    expect(input).toEqual({ a: 1, tags: 'a,b' })
+    const Tree = Type.Cyclic({ Tree: Type.Object({ tags: Tags, kids: Type.Array(Type.Ref('Tree')) }) }, 'Tree')
+    expect(parse(Tree, { tags: 'a', kids: [{ tags: 'b,c', kids: [] }] })).toEqual({ tags: ['a'], kids: [{ tags: ['b', 'c'], kids: [] }] } as never)
+  })
 })

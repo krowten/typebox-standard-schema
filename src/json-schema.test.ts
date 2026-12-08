@@ -372,6 +372,14 @@ describe('contract', () => {
     expect(gen(Type.Literal(10n as any), 'input', 'draft-07')).toMatchObject({ 'type': 'string', 'const': '10', 'x-native-type': 'bigint' })
   })
 
+  test('data under default, const, enum and examples is written whole, whatever its keys', () => {
+    const data = { trim: true, errorMessage: 'x', n: 5n, minimum: 1n }
+    const out = gen(Type.Object({ trim: Type.Boolean(), default: Type.String({ trim: true }) }, { default: data as never, examples: [data] as never }), 'input', 'draft-2020-12')
+    expect(out.default).toEqual({ trim: true, errorMessage: 'x', n: '5', minimum: '1' })
+    expect(out.examples).toEqual([out.default])
+    expect(out.properties).toEqual({ trim: { type: 'boolean' }, default: { type: 'string' } })
+  })
+
   test('a date is a date-time string marked with x-native-type, on both sides', () => {
     for (const target of targets) {
       for (const io of ['input', 'output'] as const)
@@ -499,6 +507,13 @@ describe('definitions and refs', () => {
     expect(d2020.$defs.Node.properties.children.items.$ref).toBe('#/$defs/Node')
     expect(d2020.definitions).toBeUndefined()
     expect(JSON.stringify(d2020)).not.toContain('"$id"')
+  })
+
+  test('a name a URI fragment cannot hold is percent-encoded in the $ref', () => {
+    const User = Type.Object({ id: Type.String() }, { $id: 'shop/user #1 ü' })
+    const out = gen(Type.Object({ owner: User, editor: User }), 'input', 'draft-2020-12')
+    expect(out.properties.owner.$ref).toBe('#/$defs/shop~1user%20%231%20%C3%BC')
+    expect(out.$defs['shop/user #1 ü']).toMatchObject({ type: 'object' })
   })
 
   test('inlineRoot: false keeps a bare root $ref', () => {
