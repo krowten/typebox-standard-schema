@@ -16,8 +16,8 @@ export type { ProjectionOptions } from './type'
 export { adopt, Type } from './type'
 
 export type { TComposite, TOverride, TRead, TReadonly, TValidated, TWrite, TWriteonly } from './types'
-export type { ValidationError, ValidationIssue, ValidationResult } from './validate'
-export { isValidationError, parse, validate } from './validate'
+export type { ErrorMessage, ValidationError, ValidationIssue, ValidationResult } from './validate'
+export { isValidationError, parse, setErrorMessage, validate } from './validate'
 // Curated re-exports: the types consumers actually need, plus Value for ad-hoc
 // checks. Formats (email/uuid/date-time/...) are built into typebox 1.x and
 // enforced by default — no manual registration needed anymore; Format is the

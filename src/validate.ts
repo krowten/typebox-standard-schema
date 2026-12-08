@@ -3,11 +3,12 @@
 
 import type { Static, TSchema } from 'typebox'
 import type { Validator } from 'typebox/compile'
+import type { SchemaError } from './errors'
 import type { StandardProps } from './standard'
 import type { TValidated } from './types'
 import OriginalType from 'typebox'
 import { Compile } from 'typebox/compile'
-import { applyDefaults, convert, liftNested } from './coerce'
+import { applyDefaults, convert, liftNested, trimsBelow } from './coerce'
 import { collectErrors } from './errors'
 import { compiledCache } from './format'
 import { emitJsonSchema } from './json-schema'
@@ -25,13 +26,6 @@ export type ValidationIssue = {
 
 export type ValidationResult<T>
   = { success: true, data: T } | { success: false, errors: ValidationIssue[] }
-
-type CompiledError = {
-  keyword: string
-  instancePath: string
-  params: Record<string, unknown>
-  message: string
-}
 
 // typebox reports instancePath as a JSON Pointer with RFC 6901 escaping (since
 // 1.3.34): a property literally named 'a/b' arrives as '/a~1b', one segment.
@@ -57,27 +51,73 @@ function resolvePath(pointer: string, root: unknown): (string | number)[] {
   return path
 }
 
+// What a failed rule says. A node's own `errorMessage` wins — a string, or a
+// function called with the issue on every validation (so it can read the
+// language of the request at hand) — then the global one set with
+// setErrorMessage(), then TypeBox's English default.
+export type ErrorMessage = string | ((issue: ValidationIssue) => string | undefined)
+
+let globalMessage: ((issue: ValidationIssue) => string | undefined) | undefined
+
+// Sets (or, with undefined, removes) the message every issue gets unless its
+// schema node has an errorMessage of its own. Called during validation, never
+// cached: validation is synchronous, so the callback can read per-request
+// state (a locale from AsyncLocalStorage, SvelteKit's getRequestEvent()).
+export function setErrorMessage(message: ((issue: ValidationIssue) => string | undefined) | undefined): void {
+  globalMessage = message
+}
+
+function messageOf(issue: ValidationIssue, node?: unknown): ValidationIssue {
+  const own = isNode(node) ? (node as Record<string, unknown>).errorMessage : undefined
+  const custom = typeof own === 'string'
+    ? own
+    : typeof own === 'function'
+      ? (own as (issue: ValidationIssue) => string | undefined)(issue)
+      : undefined
+  const message = custom ?? globalMessage?.(issue)
+  return typeof message === 'string' ? { ...issue, message } : issue
+}
+
 // typebox 1.x reports a single `required` error per object listing all missing
 // properties — fan it out into one issue per property so form consumers can
-// attach each message to its field.
-function toIssues(errors: CompiledError[], root: unknown): ValidationIssue[] {
+// attach each message to its field. A missing field's message is the field's
+// own, as in Zod and Valibot: "Enter your name" belongs to `name`.
+function toIssues(errors: SchemaError[], root: unknown): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   for (const e of errors) {
     const base = resolvePath(e.instancePath, root)
     if (e.keyword === 'required' && Array.isArray(e.params.requiredProperties)) {
       for (const prop of e.params.requiredProperties as string[]) {
-        issues.push({
+        issues.push(messageOf({
           message: `must have required property ${prop}`,
           keyword: 'required',
           params: { missingProperty: prop },
           path: [...base, prop],
-        })
+        }, propertyOf(e.schema, prop)))
       }
       continue
     }
-    issues.push({ message: e.message, keyword: e.keyword, params: e.params, path: base })
+    issues.push(messageOf({ message: e.message, keyword: e.keyword, params: e.params, path: base }, e.schema))
   }
   return issues
+}
+
+// The schema of a property an object (or an intersection of objects)
+// requires.
+function propertyOf(schema: unknown, key: string): unknown {
+  if (!isNode(schema))
+    return undefined
+  const node = schema as Record<string, unknown>
+  if (isDictionary(node.properties) && Object.hasOwn(node.properties, key))
+    return node.properties[key]
+  if (Array.isArray(node.allOf)) {
+    for (const member of node.allOf) {
+      const found = propertyOf(member, key)
+      if (found)
+        return found
+    }
+  }
+  return undefined
 }
 
 // Compiled (JIT) validators, cached per validation target. Schemas are
@@ -105,20 +145,17 @@ function compiledFor(target: TSchema): Validator {
 //   marked fields (see strip()). Without either, there is nothing to strip.
 // - `defaults` — some node carries a `default`; without one, Default is
 //   skipped.
-// - `branches` — some node is a union (anyOf/oneOf). With `recursive`, error
-//   collection goes through errors.ts instead of typebox's, which explodes
-//   on deep invalid data there.
 // - `tangled` — some node makes more than one schema apply at a position
 //   ($ref, a union, allOf, if, dependentSchemas, contains). Without one,
 //   strip() takes the direct path (stripPlain).
-type Traits = { recursive: boolean, cuts: boolean, defaults: boolean, branches: boolean, tangled: boolean }
+type Traits = { recursive: boolean, cuts: boolean, defaults: boolean, tangled: boolean }
 
 const traits = new WeakMap<TSchema, Traits>()
 
 function traitsOf(target: TSchema): Traits {
   let found = traits.get(target)
   if (!found) {
-    found = { recursive: false, cuts: false, defaults: false, branches: false, tangled: false }
+    found = { recursive: false, cuts: false, defaults: false, tangled: false }
     scan(target, found, new Set())
     traits.set(target, found)
   }
@@ -147,7 +184,6 @@ function scan(schema: TSchema, found: Traits, seen: Set<TSchema>): void {
   found.recursive ||= '$defs' in node || 'definitions' in node || typeof node.$ref === 'string'
   found.cuts ||= excludedOf(schema).length > 0 || isNode(node.if)
   found.defaults ||= 'default' in node
-  found.branches ||= Array.isArray(node.anyOf) || Array.isArray(node.oneOf)
   found.tangled ||= typeof node.$ref === 'string' || ['anyOf', 'oneOf', 'allOf', 'if', 'dependentSchemas', 'dependencies', 'contains'].some(key => key in node)
     // A key both a property and a pattern (or two patterns) cover gets both.
     || (isDictionary(node.patternProperties) && (isDictionary(node.properties) || Object.keys(node.patternProperties).length > 1))
@@ -1184,20 +1220,20 @@ function hasCycle(root: unknown): boolean {
 }
 
 function unreadableIssue(error: unknown): ValidationIssue {
-  return {
+  return messageOf({
     keyword: 'unreadable',
     message: error instanceof Error ? error.message : String(error),
     params: {},
     path: [],
-  }
+  })
 }
 
 function circularIssue(): ValidationIssue {
-  return { keyword: 'circular', message: 'circular reference is not supported', params: {}, path: [] }
+  return messageOf({ keyword: 'circular', message: 'circular reference is not supported', params: {}, path: [] })
 }
 
 function depthIssue(): ValidationIssue {
-  return { keyword: 'depth', message: 'value is nested too deeply to validate', params: {}, path: [] }
+  return messageOf({ keyword: 'depth', message: 'value is nested too deeply to validate', params: {}, path: [] })
 }
 
 // V8 and JavaScriptCore throw a RangeError; SpiderMonkey an InternalError.
@@ -1247,7 +1283,9 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
     const defaulted = defaults ? applyDefaults(twin, cloned) : cloned
     // Data that already passes needs no conversion (Convert leaves valid
     // values as they are) — the common case, and Convert is the costly stage.
-    if (validator.Check(defaulted))
+    // Unless a string must be trimmed first: '  ' passes minLength: 1 as it
+    // stands.
+    if (!trimsBelow(twin) && validator.Check(defaulted))
       return accept(twin, target, cuts, defaulted)
     return judge(validator, twin, target, cuts, convert(twin, defaulted))
   }
@@ -1278,9 +1316,7 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
 
 function judge(validator: Validator, twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
   if (!validator.Check(value)) {
-    const { recursive, branches } = traitsOf(twin)
-    const errors = recursive && branches ? collectErrors(twin, value) : validator.Errors(value)
-    return { issues: toIssues(errors as CompiledError[], value) }
+    return { issues: toIssues(collectErrors(twin, value), value) }
   }
   return accept(twin, target, cuts, value)
 }
@@ -1297,7 +1333,7 @@ function accept(twin: TSchema, target: TSchema, cuts: boolean, value: unknown): 
   catch (error) {
     if (!isUnresolved(error))
       throw error
-    return { issues: [{ keyword: '$ref', message: `cannot resolve $ref '${error.unresolved}' to remove projected fields`, params: { $ref: error.unresolved }, path: [] }] }
+    return { issues: [messageOf({ keyword: '$ref', message: `cannot resolve $ref '${error.unresolved}' to remove projected fields`, params: { $ref: error.unresolved }, path: [] })] }
   }
 }
 

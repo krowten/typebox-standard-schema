@@ -572,6 +572,11 @@ export function emitJsonSchema(schema: object, io: JsonSchemaIo, options: JsonSc
     plain = JSON.parse(JSON.stringify(schema, (key, value) => {
       if (key === 'default' && typeof value === 'function')
         return computedDefault
+      // Validation-only options: `trim: true` and a string errorMessage (a
+      // function one has no JSON form anyway). A property named `trim` or
+      // `errorMessage` is a schema, an object, and stays.
+      if ((key === 'trim' && typeof value === 'boolean') || (key === 'errorMessage' && typeof value !== 'object'))
+        return undefined
       return io === 'output' ? forbidCutKeys(value) : value
     }))
   }

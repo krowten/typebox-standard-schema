@@ -28,6 +28,8 @@ export type SchemaError = {
   instancePath: string
   params: Record<string, unknown>
   message: string
+  // The node whose rule failed: where a custom errorMessage is looked up.
+  schema?: TSchema
 }
 
 type Node = Record<string, unknown>
@@ -57,9 +59,25 @@ function shallowOf(schema: TSchema): TSchema {
   return shallow
 }
 
-function own(schema: TSchema, defs: Defs, value: unknown, path: string, out: SchemaError[]): void {
-  for (const error of Value.Errors(defs as Record<string, TSchema>, schema, value) as unknown as SchemaError[])
-    out.push({ ...error, instancePath: path + error.instancePath })
+// `checked` is what typebox judges (a shallow copy, for a container), `node`
+// the schema it stands for, against which each error's schemaPath resolves.
+function own(checked: TSchema, defs: Defs, value: unknown, path: string, out: SchemaError[], node: TSchema = checked): void {
+  for (const error of Value.Errors(defs as Record<string, TSchema>, checked, value) as unknown as (SchemaError & { schemaPath?: string })[]) {
+    const { schemaPath, ...rest } = error
+    out.push({ ...rest, instancePath: path + error.instancePath, schema: at(node, schemaPath) })
+  }
+}
+
+// The node a JSON pointer ('#/properties/a/anyOf/1') names inside a schema.
+function at(schema: TSchema, pointer: string | undefined): TSchema {
+  let node: unknown = schema
+  for (const raw of (pointer ?? '#').replace(/^#\/?/, '').split('/').filter(Boolean)) {
+    const next = isNode(node) ? (node as Node)[raw.replace(/~1/g, '/').replace(/~0/g, '~')] : undefined
+    if (!isNode(next) && !Array.isArray(next))
+      return isNode(node) ? node as TSchema : schema
+    node = next
+  }
+  return isNode(node) ? node as TSchema : schema
 }
 
 // A failed node always reports something. The walk below can find nothing
@@ -77,7 +95,7 @@ function collect(schema: TSchema, value: unknown, outer: Defs, path: string, out
   if (out.length === before)
     refinements(schema, value, path, out)
   if (out.length === before)
-    out.push({ keyword: 'schema', instancePath: path, params: {}, message: 'must match the schema' })
+    out.push({ keyword: 'schema', instancePath: path, params: {}, message: 'must match the schema', schema })
 }
 
 // What typebox reports for a failed Type.Refine: each failing refinement's
@@ -89,7 +107,7 @@ function refinements(schema: TSchema, value: unknown, path: string, out: SchemaE
   refine.forEach((refinement: { check: (value: unknown) => boolean, error: (value: unknown) => string }, index) => {
     if (!refinement.check(value)) {
       const message = refinement.error(value)
-      out.push({ keyword: '~refine', instancePath: path, params: { index, message }, message })
+      out.push({ keyword: '~refine', instancePath: path, params: { index, message }, message, schema })
     }
   })
 }
@@ -119,7 +137,7 @@ function descend(schema: TSchema, value: unknown, defs: Defs, path: string, out:
     const candidates = (node.oneOf as TSchema[]).filter(branch => !ruledOut(branch, defs, value, true))
     if (candidates.length === 1)
       return collect(candidates[0]!, value, defs, path, out)
-    out.push({ keyword: 'oneOf', instancePath: path, params: {}, message: 'must match exactly one schema in oneOf' })
+    out.push({ keyword: 'oneOf', instancePath: path, params: {}, message: 'must match exactly one schema in oneOf', schema })
     return
   }
   switch (kind) {
@@ -127,7 +145,7 @@ function descend(schema: TSchema, value: unknown, defs: Defs, path: string, out:
       const candidates = ((node.anyOf as TSchema[]) ?? []).filter(branch => !ruledOut(branch, defs, value, true))
       if (candidates.length === 1)
         return collect(candidates[0]!, value, defs, path, out)
-      out.push({ keyword: 'anyOf', instancePath: path, params: {}, message: 'must match a schema in anyOf' })
+      out.push({ keyword: 'anyOf', instancePath: path, params: {}, message: 'must match a schema in anyOf', schema })
       return
     }
     case 'Intersect': {
@@ -137,12 +155,12 @@ function descend(schema: TSchema, value: unknown, defs: Defs, path: string, out:
       // Only then unevaluatedProperties, at this level alone: the members
       // shallow still name every key they evaluate.
       if (out.length === before && 'unevaluatedProperties' in node)
-        own(cloneWith(schema, { allOf: members.map(shallowOf) }), defs, value, path, out)
+        own(cloneWith(schema, { allOf: members.map(shallowOf) }), defs, value, path, out, schema)
       return
     }
     case 'Object':
     case 'Record': {
-      own(shallowOf(schema), defs, value, path, out)
+      own(shallowOf(schema), defs, value, path, out, schema)
       if (!isDictionary(value))
         return
       const properties = isDictionary(node.properties) ? node.properties as Record<string, TSchema> : {}
@@ -159,7 +177,7 @@ function descend(schema: TSchema, value: unknown, defs: Defs, path: string, out:
     }
     case 'Array':
     case 'Tuple': {
-      own(shallowOf(schema), defs, value, path, out)
+      own(shallowOf(schema), defs, value, path, out, schema)
       if (!Array.isArray(value))
         return
       const positional = Array.isArray(node.items) ? node.items as TSchema[] : []

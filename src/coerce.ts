@@ -197,6 +197,11 @@ function typeFits(type: unknown, value: unknown): boolean {
 // Convert may turn '42' into 42 — and so is an undefined value a branch
 // could default into existence. `settled`: coercion is over (error
 // reporting), so any JSON type mismatch rules a branch out.
+function sameTypeOther(constant: unknown, value: unknown): boolean {
+  return constant !== undefined && (typeof constant !== 'object' || constant === null)
+    && typeof value === typeof constant && value !== constant
+}
+
 export function ruledOut(schema: TSchema, defs: Defs, value: unknown, settled = false, depth = 0): boolean {
   const node = schema as Node
   if (depth > 8 || value === undefined)
@@ -208,11 +213,14 @@ export function ruledOut(schema: TSchema, defs: Defs, value: unknown, settled = 
   const decidable = settled ? typeof node.type === 'string' : node.type === 'object'
   if (decidable && !typeFits(node.type, value))
     return true
+  // A literal of the value's own type that isn't it: no coercion turns 'x'
+  // into 'y'.
+  if (sameTypeOther(node.const, value))
+    return true
   if (isDictionary(value) && isDictionary(node.properties)) {
     for (const [key, property] of Object.entries(node.properties)) {
       if (Object.hasOwn(value, key) && isDictionary(property) && 'const' in property
-        && (typeof property.const !== 'object' || property.const === null)
-        && typeof value[key] === typeof property.const && value[key] !== property.const) {
+        && sameTypeOther(property.const, value[key])) {
         return true
       }
     }
@@ -364,17 +372,28 @@ function convertWith(memo: Memo): Stage {
     }
     const branches = branchesOf(schema)
     if (branches) {
-      if (branches.some(branch => check(branch, defs, value)))
+      // A branch that trims has its say even when the raw value already
+      // passes: '  ' must not slip through a String({ trim, minLength: 1 })
+      // because it is a string as it stands.
+      const trimming = trimsBelow(schema)
+      if (!trimming && branches.some(branch => check(branch, defs, value)))
         return value
+      let trimmed: unknown
       for (const branch of branches) {
         if (ruledOut(branch, defs, value))
           continue
         const candidate = convert(branch, value, defs)
-        if (check(schema, defs, candidate))
+        // With trimming, the branch itself must take its candidate: an
+        // untrimmed one would pass through the trimming branch otherwise.
+        if (check(trimming ? branch : schema, defs, candidate))
           return candidate
+        if (trimmed === undefined && candidate !== value && trimsBelow(branch))
+          trimmed = candidate
       }
-      return value
+      return trimmed ?? value
     }
+    if (node.trim === true && typeof value === 'string')
+      return value.trim()
     if (typeof kind === 'string' && leafKinds.has(kind) && typeof value === 'string') {
       if (typeof node.type === 'string')
         return toType(node.type, value)
@@ -411,6 +430,23 @@ function toType(type: string, value: string): unknown {
 function fallbackOf(schema: TSchema): unknown {
   const fallback = (schema as Node).default
   return typeof fallback === 'function' ? (fallback as () => unknown)() : structuredClone(fallback)
+}
+
+// Whether a schema trims a string anywhere in it (`trim: true` on a node).
+const trimming = new WeakMap<object, boolean>()
+
+export function trimsBelow(schema: unknown): boolean {
+  if (typeof schema !== 'object' || schema === null)
+    return false
+  let found = trimming.get(schema)
+  if (found === undefined) {
+    trimming.set(schema, false)
+    const node = schema as Node
+    found = node.trim === true
+      || Object.entries(node).some(([key, child]) => !dataKeywords.has(key) && trimsBelow(child))
+    trimming.set(schema, found)
+  }
+  return found
 }
 
 // A schema's properties, listed once rather than on every object it fills.

@@ -34,6 +34,7 @@
 import type { Static, TEnumValue, TLiteralValue, TProperties, TSchema } from 'typebox'
 import type { StandardProps } from './standard'
 import type { TValidated } from './types'
+import type { ErrorMessage } from './validate'
 
 // An interface extending StandardProps, not an alias: interfaces defer member
 // evaluation, so the self-reference through `this` below stays lazy — an alias
@@ -42,6 +43,17 @@ import type { TValidated } from './types'
 interface TStandard<T extends TSchema> extends StandardProps<Static<TValidated<T>>> {}
 
 declare module 'typebox' {
+  // Options this package reads during validation. Both stay on the node;
+  // JSON Schema output drops them (a function has no JSON form, and `trim`
+  // describes what validation does, not what the data is).
+  interface TSchemaOptions {
+    /** The message of every issue this node raises: a string, or a function of the issue called on each validation. */
+    errorMessage?: ErrorMessage
+  }
+  interface TStringOptions {
+    /** Remove leading and trailing whitespace before the string is checked; the result holds the trimmed string. */
+    trim?: boolean
+  }
   interface TObject<Properties extends TProperties = TProperties> {
     readonly '~standard': TStandard<this>
   }
