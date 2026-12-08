@@ -1,6 +1,6 @@
 // Type-level companions to the runtime utilities in type.ts.
 
-import type { TArray, TCyclic, TDependent, TEvaluate, TIntersect, TLiteral, TObject, TOmit, TOptional, TProperties, TRecord, TRest, TSchema, TTuple, TUnion } from 'typebox'
+import type { StaticDecode, StaticEncode, TArray, TCyclic, TDependent, TEvaluate, TIntersect, TLiteral, TObject, TOmit, TOptional, TProperties, TRecord, TRest, TSchema, TTuple, TUnion } from 'typebox'
 
 // ─── Readonly / Writeonly marks ──────────────────────────────────────────────
 // TypeBox erases schema options from the type level, so a plain
@@ -135,3 +135,60 @@ export type TRead<T extends TSchema> = TProject<T, 'writeOnly'> & TProjection
 // would strip are gone from the result — with projections nested in it left
 // as they are.
 export type TValidated<T extends TSchema> = T extends TProjection ? T : TProject<T, 'readOnly', true> & TProjection
+
+// ─── Input and output types ──────────────────────────────────────────────────
+// Validation fills defaults and decodes codecs, so what it accepts and what it
+// hands back differ, as `z.input` / `z.output` do in Zod:
+//   input  — a property with a default may be left out; a codec is its
+//            encoded side (a Type.Date: a string or a Date);
+//   output — a property with a default is always there, Optional or not; a
+//            codec is its decoded side.
+// TypeBox erases options from the type level, so `Type` captures a `default`
+// passed to its factories as `{ default: unknown }` on the result type
+// (TDefaultOf) — true of the schema object at runtime, too.
+
+export type TDefaultOf<O> = O extends { default: unknown } ? { default: unknown } : unknown
+
+type TDefaulted = { default: unknown }
+
+// Type.Partial drops the defaults of the properties it makes optional (an
+// absent field stays absent), and so does its type.
+export type TWithoutDefaults<T extends TSchema>
+  = T extends TObject<infer P extends TProperties>
+    ? TObject<{ [K in keyof P]: P[K] extends TDefaulted ? Omit<P[K], 'default'> : P[K] }>
+    : T extends TUnion<infer Types extends TSchema[]>
+      ? TUnion<{ [K in keyof Types]: TWithoutDefaults<Types[K]> }>
+      : T
+
+type TIOProp<V extends TSchema, D extends 'input' | 'output'>
+  = V extends TOptional<infer S extends TSchema>
+    ? D extends 'output' ? S extends TDefaulted ? TIO<S, D> : TOptional<TIO<S, D>> : TOptional<TIO<S, D>>
+    : D extends 'input' ? V extends TDefaulted ? TOptional<TIO<V, D>> : TIO<V, D> : TIO<V, D>
+
+// A codec is left whole: its two sides are StaticEncode's and StaticDecode's
+// business, and rebuilding an object codec as a plain TObject would lose them.
+type TIO<T extends TSchema, D extends 'input' | 'output'>
+  = T extends { '~codec': unknown }
+    ? T
+    : T extends TCyclic<infer Defs extends TProperties, infer Ref extends string>
+      ? TCyclic<{ [K in keyof Defs]: TIO<Defs[K], D> }, Ref>
+      : T extends TDependent<infer If extends TSchema, infer Then extends TSchema, infer Else extends TSchema>
+        ? TDependent<TIO<If, D>, TIO<Then, D>, TIO<Else, D>>
+        : T extends TUnion<infer Types extends TSchema[]>
+          ? TUnion<{ [K in keyof Types]: TIO<Types[K], D> }>
+          : T extends TIntersect<infer Types extends TSchema[]>
+            ? TIntersect<{ [K in keyof Types]: TIO<Types[K], D> }>
+            : T extends TObject<infer P extends TProperties>
+              ? TObject<{ [K in keyof P]: TIOProp<P[K], D> }>
+              : T extends TTuple<infer Types extends TSchema[]>
+                ? TTuple<{ [K in keyof Types]: TIOProp<Types[K], D> }>
+                : T extends TRecord<infer K extends string, infer V extends TSchema>
+                  ? TRecord<K, TIO<V, D>>
+                  : T extends TArray<infer I extends TSchema>
+                    ? TArray<TIO<I, D>>
+                    : T
+
+/** What validation of `T` accepts: `StandardSchemaV1.InferInput` of the schema. */
+export type InferInput<T extends TSchema> = StaticEncode<TIO<TValidated<T>, 'input'>>
+/** What validation of `T` returns: `StandardSchemaV1.InferOutput` of the schema. */
+export type InferOutput<T extends TSchema> = StaticDecode<TIO<TValidated<T>, 'output'>>

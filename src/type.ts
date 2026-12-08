@@ -4,9 +4,9 @@
 // compose by value (nested objects) — for recursive types use Type.Cyclic,
 // whose string refs resolve against its own inline $defs.
 
-import type { TCodec, TEvaluate, TIndex, TInterface, TKeysToIndexer, TObject, TOmit, TPartial, TPick, TProperties, TRequired, TSchema, TSchemaOptions, TUnsafe } from 'typebox'
+import type { TAny, TArray, TArrayOptions, TBigInt, TBoolean, TCodec, TEnum, TEnumValue, TEvaluate, TIndex, TInteger, TInterface, TKeysToIndexer, TLiteral, TLiteralValue, TNull, TNumber, TNumberOptions, TObject, TObjectOptions, TOmit, TPartial, TPick, TProperties, TRequired, TSchema, TSchemaOptions, TString, TStringOptions, TTuple, TTupleOptions, TTypeScriptEnumLike, TTypeScriptEnumToEnumValues, TUnion, TUnknown, TUnsafe } from 'typebox'
 import type { WithStandard } from './standard'
-import type { TComposite, TOverride, TRead, TReadonly, TReshaped, TWrite, TWriteonly } from './types'
+import type { TComposite, TDefaultOf, TOverride, TRead, TReadonly, TReshaped, TWithoutDefaults, TWrite, TWriteonly } from './types'
 import OriginalType from 'typebox'
 import { carryCuts, cloneWith, mergeCuts, modeOf, originOf, preserveProjection, projectionOf, rebuildChildren, recordOrigin, suffixIds, tag, topLevelCuts, untagged } from './projection'
 import { attachStandard } from './validate'
@@ -241,15 +241,37 @@ const custom: Record<string, unknown> = {
 // on the input side.
 export type TDate = TCodec<TUnsafe<string | Date>, Date>
 
-type CustomType = Omit<typeof OriginalType, 'Readonly' | 'Partial' | 'Required' | 'Pick' | 'Omit' | 'Evaluate' | 'Index' | 'Interface'> & {
+// The factories a `default` is commonly passed to keep typebox's runtime but
+// record the default in the result type (TDefaultOf), for InferInput and
+// InferOutput.
+type Defaulting = 'String' | 'Number' | 'Integer' | 'Boolean' | 'BigInt' | 'Null' | 'Unknown' | 'Any' | 'Literal' | 'Enum' | 'Union' | 'Array' | 'Object' | 'Tuple'
+
+type CustomType = Omit<typeof OriginalType, 'Readonly' | 'Partial' | 'Required' | 'Pick' | 'Omit' | 'Evaluate' | 'Index' | 'Interface' | Defaulting> & {
+  String: <O extends TStringOptions = TStringOptions>(options?: O) => TString & TDefaultOf<O>
+  Number: <O extends TNumberOptions = TNumberOptions>(options?: O) => TNumber & TDefaultOf<O>
+  Integer: <O extends TNumberOptions = TNumberOptions>(options?: O) => TInteger & TDefaultOf<O>
+  Boolean: <O extends TSchemaOptions = TSchemaOptions>(options?: O) => TBoolean & TDefaultOf<O>
+  BigInt: <O extends TNumberOptions = TNumberOptions>(options?: O) => TBigInt & TDefaultOf<O>
+  Null: <O extends TSchemaOptions = TSchemaOptions>(options?: O) => TNull & TDefaultOf<O>
+  Unknown: <O extends TSchemaOptions = TSchemaOptions>(options?: O) => TUnknown & TDefaultOf<O>
+  Any: <O extends TSchemaOptions = TSchemaOptions>(options?: O) => TAny & TDefaultOf<O>
+  Literal: <V extends TLiteralValue, O extends TSchemaOptions = TSchemaOptions>(value: V, options?: O) => TLiteral<V> & TDefaultOf<O>
+  Enum: {
+    <V extends TEnumValue[], O extends TSchemaOptions = TSchemaOptions>(values: readonly [...V], options?: O): TEnum<V> & TDefaultOf<O>
+    <E extends TTypeScriptEnumLike, O extends TSchemaOptions = TSchemaOptions>(value: E, options?: O): TEnum<TTypeScriptEnumToEnumValues<E>> & TDefaultOf<O>
+  }
+  Union: <Types extends TSchema[], O extends TSchemaOptions = TSchemaOptions>(anyOf: [...Types], options?: O) => TUnion<Types> & TDefaultOf<O>
+  Array: <T extends TSchema, O extends TArrayOptions = TArrayOptions>(items: T, options?: O) => TArray<T> & TDefaultOf<O>
+  Object: <P extends TProperties, O extends TObjectOptions = TObjectOptions>(properties: P, options?: O) => TObject<P> & TDefaultOf<O>
+  Tuple: <Types extends TSchema[], O extends TTupleOptions = TTupleOptions>(types: [...Types], options?: O) => TTuple<Types> & TDefaultOf<O>
   Read: <T extends TSchema>(schema: T, options?: ProjectionOptions) => TRead<T>
-  Date: (options?: TSchemaOptions) => TDate
+  Date: <O extends TSchemaOptions = TSchemaOptions>(options?: O) => TDate & TDefaultOf<O>
   Write: <T extends TSchema>(schema: T, options?: ProjectionOptions) => TWrite<T>
   Readonly: <T extends TSchema>(schema: T) => TReadonly<T>
   Writeonly: <T extends TSchema>(schema: T) => TWriteonly<T>
   Composite: <Schemas extends TSchema[]>(schemas: [...Schemas], options?: TSchemaOptions) => TComposite<Schemas>
   Override: <T extends TSchema, P extends TProperties>(schema: T, fields: P, options?: TSchemaOptions) => TOverride<T, P>
-  Partial: <T extends TSchema>(type: T, options?: TSchemaOptions) => TReshaped<T, TPartial<T>>
+  Partial: <T extends TSchema>(type: T, options?: TSchemaOptions) => TReshaped<T, TWithoutDefaults<TPartial<T>>>
   Required: <T extends TSchema>(type: T, options?: TSchemaOptions) => TReshaped<T, TRequired<T>>
   Pick: {
     <T extends TSchema, I extends PropertyKey[]>(type: T, indexer: readonly [...I], options?: TSchemaOptions): TReshaped<T, TPick<T, TKeysToIndexer<I>>>

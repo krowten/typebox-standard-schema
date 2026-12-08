@@ -1,11 +1,11 @@
 // Validation pipeline and the runtime side of Standard Schema v1: validate()
 // for direct use, attachStandard() for making any schema spec-compliant.
 
-import type { Static, TSchema } from 'typebox'
+import type { TSchema } from 'typebox'
 import type { Validator } from 'typebox/compile'
 import type { SchemaError } from './errors'
 import type { StandardProps } from './standard'
-import type { TValidated } from './types'
+import type { InferOutput } from './types'
 import OriginalType from 'typebox'
 import { Compile } from 'typebox/compile'
 import { DecodeUnsafe } from 'typebox/value'
@@ -1400,11 +1400,11 @@ function stripped(twin: TSchema, target: TSchema, cuts: boolean, value: unknown)
 // Type.Read/Type.Write validates as itself. The returned data is typed as that
 // same target — a full schema hands back its input shape, without the readOnly
 // fields the projection stripped.
-export function validate<T extends TSchema>(schema: T, data: unknown): ValidationResult<Static<TValidated<T>>> {
+export function validate<T extends TSchema>(schema: T, data: unknown): ValidationResult<InferOutput<T>> {
   const result = run(targetOf(schema), data)
 
   if ('value' in result)
-    return { success: true, data: result.value as Static<TValidated<T>> }
+    return { success: true, data: result.value as InferOutput<T> }
 
   return { success: false, errors: result.issues }
 }
@@ -1470,11 +1470,11 @@ function validationError(issues: ValidationIssue[]): ValidationError {
 // Assert-style counterpart of validate(): returns the validated data or throws
 // a ValidationError carrying the same issues. Same target rules — a full
 // schema parses its write projection, a projection parses itself.
-export function parse<T extends TSchema>(schema: T, data: unknown): Static<TValidated<T>> {
+export function parse<T extends TSchema>(schema: T, data: unknown): InferOutput<T> {
   const result = run(targetOf(schema), data)
 
   if ('value' in result)
-    return result.value as Static<TValidated<T>>
+    return result.value as InferOutput<T>
 
   throw validationError(result.issues)
 }

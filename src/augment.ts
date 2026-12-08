@@ -31,16 +31,16 @@
 // the merged bodies but must repeat the original declarations verbatim.
 /* eslint-disable ts/consistent-type-definitions, unused-imports/no-unused-vars */
 
-import type { Static, TEnumValue, TLiteralValue, TProperties, TSchema } from 'typebox'
+import type { TEnumValue, TLiteralValue, TProperties, TSchema } from 'typebox'
 import type { StandardProps } from './standard'
-import type { TValidated } from './types'
+import type { InferInput, InferOutput } from './types'
 import type { ErrorMessage } from './validate'
 
 // An interface extending StandardProps, not an alias: interfaces defer member
 // evaluation, so the self-reference through `this` below stays lazy — an alias
 // computing Static<...> eagerly makes every conditional over a schema type
 // recurse into itself (TS2589 across the whole project).
-interface TStandard<T extends TSchema> extends StandardProps<Static<TValidated<T>>> {}
+interface TStandard<T extends TSchema> extends StandardProps<InferOutput<T>, InferInput<T>> {}
 
 declare module 'typebox' {
   // Options this package reads during validation. Both stay on the node;

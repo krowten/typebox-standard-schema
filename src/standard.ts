@@ -8,20 +8,20 @@ import type { JsonSchemaOptions } from './json-schema'
 import type { ValidationIssue } from './validate'
 
 // `types` is optional per the spec and never read at runtime — it exists so
-// consumers (tRPC, Hono, TanStack Form, ...) can infer via
-// StandardSchemaV1.InferInput/InferOutput. The pipeline coerces and applies
-// defaults but never transforms shapes, so input and output are the same type.
+// consumers (tRPC, Hono, TanStack Form, SvelteKit, ...) can infer via
+// StandardSchemaV1.InferInput/InferOutput. They differ where validation fills
+// a default or decodes a codec (see InferInput/InferOutput in types.ts).
 //
 // An interface, not a `type` (the one exception besides augment.ts): the
 // augmentation instantiates this with a self-referential `this` argument, and
 // only interfaces defer member evaluation — an eager alias sends every
 // conditional over a schema type into itself (TS2589 across the project).
 /* eslint-disable-next-line ts/consistent-type-definitions */
-export interface StandardProps<Output = unknown> {
+export interface StandardProps<Output = unknown, Input = Output> {
   readonly version: 1
   readonly vendor: string
   readonly types?: {
-    readonly input: Output
+    readonly input: Input
     readonly output: Output
   }
   readonly validate: (value: unknown) =>
