@@ -143,19 +143,21 @@ function compiledFor(target: TSchema): Validator {
 //   Type.Object({ tree: Tree }) recurses exactly as deep as Tree does.
 // - `cuts` — a projection cut keys somewhere below, or an `if` might carry
 //   marked fields (see strip()). Without either, there is nothing to strip.
+// - `closed` — some object node lists its keys and says nothing about the
+//   rest (see isClosed()): undeclared keys have to be dropped.
 // - `defaults` — some node carries a `default`; without one, Default is
 //   skipped.
 // - `tangled` — some node makes more than one schema apply at a position
 //   ($ref, a union, allOf, if, dependentSchemas, contains). Without one,
 //   strip() takes the direct path (stripPlain).
-type Traits = { recursive: boolean, cuts: boolean, defaults: boolean, tangled: boolean }
+type Traits = { recursive: boolean, cuts: boolean, closed: boolean, defaults: boolean, tangled: boolean }
 
 const traits = new WeakMap<TSchema, Traits>()
 
 function traitsOf(target: TSchema): Traits {
   let found = traits.get(target)
   if (!found) {
-    found = { recursive: false, cuts: false, defaults: false, tangled: false }
+    found = { recursive: false, cuts: false, closed: false, defaults: false, tangled: false }
     scan(target, found, new Set())
     traits.set(target, found)
   }
@@ -183,6 +185,7 @@ function scan(schema: TSchema, found: Traits, seen: Set<TSchema>): void {
   const node = schema as Record<string, unknown>
   found.recursive ||= '$defs' in node || 'definitions' in node || typeof node.$ref === 'string'
   found.cuts ||= excludedOf(schema).length > 0 || isNode(node.if)
+  found.closed ||= isClosed(schema)
   found.defaults ||= 'default' in node
   found.tangled ||= typeof node.$ref === 'string' || ['anyOf', 'oneOf', 'allOf', 'if', 'dependentSchemas', 'dependencies', 'contains'].some(key => key in node)
     // A key both a property and a pattern (or two patterns) cover gets both.
@@ -195,6 +198,30 @@ const arrayPrototype = Array.prototype
 
 function isDictionary(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// An object schema that lists its keys (properties, patternProperties) and
+// says nothing about any other: no additionalProperties, no
+// unevaluatedProperties. Such an object accepts undeclared keys, as JSON
+// Schema says, and validation drops them from the result, as Zod's and
+// Valibot's objects (and TypeBox's own Parse) do — so a handler that spreads
+// the result into a database call never receives a key it did not declare.
+// `additionalProperties: true` keeps them.
+function isClosed(schema: TSchema): boolean {
+  const node = schema as Record<string, unknown>
+  return (isDictionary(node.properties) || isDictionary(node.patternProperties))
+    && !('additionalProperties' in node) && !('unevaluatedProperties' in node)
+}
+
+// Whether a node lets `key` stay: it declares it, or takes any key at all.
+// An `if` declares nothing (declares()), but the keys it names belong to the
+// schema's vocabulary all the same: a Dependent's discriminator stays.
+function admits(root: Root, key: string): boolean {
+  const node = root.schema as Record<string, unknown>
+  if (root.raw)
+    return (propertiesOf(root) !== undefined && Object.hasOwn(propertiesOf(root)!, key)) || patternsOf(root).some(([pattern]) => pattern.test(key))
+  return declares(root, key) || node.additionalProperties === true
+    || node.unevaluatedProperties === true || isNode(node.unevaluatedProperties)
 }
 
 // ─── The lenient twin: what validation runs against ──────────────────────────
@@ -905,12 +932,15 @@ function define(target: object, key: string | number, value: unknown): void {
 // path when the cutter really applies too, anywhere outside the cutter's own
 // branch when it doesn't. The only place a deferred branch check ever runs,
 // and only once some declaration could make a difference.
+function confirmed(root: Root): boolean {
+  return root.confirm.every(check => check())
+}
+
 function keeps(run: StripRun, all: Root[], applicable: Root[], key: string): boolean {
   const cutters = all.filter(root => cutsOf(run, root).includes(key))
   if (!cutters.length)
     return true
   const declarers = applicable.filter(root => declares(root, key))
-  const confirmed = (root: Root): boolean => root.confirm.every(check => check())
   return cutters.every((cutter) => {
     const outside = declarers.filter(root => !within(root.path, cutter.path))
     if (!outside.length)
@@ -943,9 +973,18 @@ function strip(run: StripRun, value: unknown, every: Root[], taken: Root[]): unk
   }
 
   const source = value as Record<string, unknown>
+  // Undeclared keys go where a closed object applies and nothing that applies
+  // admits them: the declarations of every applying node — intersection
+  // members, the variants the value matches, the Dependent branch taken —
+  // add up.
+  const closers = applicable.filter(root => !root.raw && isClosed(root.schema))
+  const conditions = all.filter(root => root.raw)
+  const undeclared = (key: string): boolean =>
+    !conditions.some(root => admits(root, key))
+    && !applicable.some(root => !root.raw && admits(root, key) && confirmed(root)) && closers.some(confirmed)
   let out: Record<string, unknown> | undefined
   for (const key of Object.keys(source)) {
-    if (!keeps(run, all, applicable, key)) {
+    if (!keeps(run, all, applicable, key) || (closers.length && undeclared(key))) {
       out ??= copyOf(source)
       delete out[key]
       continue
@@ -974,7 +1013,7 @@ function stripCuts(twin: TSchema, target: TSchema, value: unknown): unknown {
 // the same result, without the bookkeeping that costs it most of its time.
 // A subtree that cuts nothing anywhere is not entered at all.
 function stripPlain(schema: unknown, value: unknown): unknown {
-  if (!isNode(schema) || typeof value !== 'object' || value === null || !cutsBelow(schema))
+  if (!isNode(schema) || typeof value !== 'object' || value === null || !stripsBelow(schema))
     return value
   const root = { schema } as Root
   const node = schema as Record<string, unknown>
@@ -992,6 +1031,8 @@ function stripPlain(schema: unknown, value: unknown): unknown {
   // on — the keys before it copied as they are.
   const source = value as Record<string, unknown>
   const cuts = excludedOf(schema)
+  const closed = isClosed(schema)
+  const properties = propertiesOf(root)
   const keys = Object.keys(source)
   let out: Record<string, unknown> | undefined
   const start = (end: number): Record<string, unknown> => {
@@ -1002,12 +1043,15 @@ function stripPlain(schema: unknown, value: unknown): unknown {
   }
   for (let index = 0; index < keys.length; index++) {
     const key = keys[index]!
-    if (cuts.includes(key)) {
+    // Untangled: at most one of property, pattern or additionalProperties.
+    // A declared property is the common case: no list built for it.
+    const declared = properties !== undefined && Object.hasOwn(properties, key)
+    const found = declared ? undefined : childrenOf(root, key)
+    const child = declared ? properties[key] : found![0]
+    if (cuts.includes(key) || (closed && !declared && !found!.length)) {
       out ??= start(index)
       continue
     }
-    // Untangled: at most one of property, pattern or additionalProperties.
-    const [child] = childrenOf(root, key)
     const next = stripPlain(isNode(child) ? child : node.unevaluatedProperties, source[key])
     if (out || next !== source[key])
       define(out ??= start(index), key, next)
@@ -1015,16 +1059,17 @@ function stripPlain(schema: unknown, value: unknown): unknown {
   return out ?? value
 }
 
-// Whether a node or anything under it cuts a key. Only asked on untangled
-// trees, which have no $ref and so no cycles to guard against.
+// Whether a node or anything under it cuts a key or drops undeclared ones.
+// Only asked on untangled trees, which have no $ref and so no cycles to
+// guard against.
 const cutting = new WeakMap<TSchema, boolean>()
 
-function cutsBelow(schema: TSchema): boolean {
+function stripsBelow(schema: TSchema): boolean {
   let found = cutting.get(schema)
   if (found === undefined) {
-    found = excludedOf(schema).length > 0
+    found = excludedOf(schema).length > 0 || isClosed(schema)
     eachChild(schema, (child) => {
-      found ||= isNode(child) && cutsBelow(child)
+      found ||= isNode(child) && stripsBelow(child)
     })
     cutting.set(schema, found)
   }
@@ -1323,9 +1368,10 @@ function judge(validator: Validator, twin: TSchema, target: TSchema, cuts: boole
 
 // The tail of judge() for a value the twin has already accepted.
 function accept(twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
-  if (!cuts)
+  const { closed, tangled } = traitsOf(twin)
+  if (!cuts && !closed)
     return { value }
-  if (!traitsOf(twin).tangled)
+  if (!tangled)
     return { value: stripPlain(twin, value) }
   try {
     return { value: stripCuts(twin, target, value) }

@@ -661,7 +661,7 @@ describe('the copy of the input is the one structuredClone makes', () => {
   })
 
   test('a stripped object keeps an own __proto__ key and the key order', () => {
-    const Read = Type.Read(Type.Object({ a: Type.String(), s: Type.Writeonly(Type.String()) }))
+    const Read = Type.Read(Type.Object({ a: Type.String(), s: Type.Writeonly(Type.String()) }, { additionalProperties: true }))
     const out = parse(Read, JSON.parse('{"__proto__":1,"a":"x","s":"y","z":true}')) as object
 
     expect(Object.keys(out)).toEqual(['__proto__', 'a', 'z'])
@@ -939,7 +939,7 @@ describe('projections actually remove excluded data, not just its description', 
       Type.Object({ email: Type.String(), fax: Type.String() }),
     ])
 
-    expect(parse(Type.Read(Contact), { email: 'e', phone: '1' })).toEqual({ email: 'e', phone: '1' } as never)
+    expect(parse(Type.Read(Contact), { email: 'e', phone: '1' })).toEqual({ email: 'e' } as never)
   })
 
   test('oneOf and $ref pointers of adopted schemas are followed', () => {
@@ -1013,10 +1013,10 @@ describe('not/if keep their meaning around the strip', () => {
     expect(validate(Guarded, { pub: 'p', extra: 1 }).success).toBe(false)
   })
 
-  test('an extra key both intersection members allow is kept', () => {
+  test('a key one intersection member declares is kept, one neither declares is dropped', () => {
     const S = Type.Intersect([Type.Object({ a: Type.String() }), Type.Object({ b: Type.Number() })])
 
-    expect(parse(S, { a: 'x', b: '1', c: true })).toEqual({ a: 'x', b: 1, c: true } as never)
+    expect(parse(S, { a: 'x', b: '1', c: true })).toEqual({ a: 'x', b: 1 } as never)
   })
 
   test('properties declared beside an allOf and inside it are all kept', () => {

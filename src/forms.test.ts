@@ -119,3 +119,48 @@ describe('trim', () => {
     })
   })
 })
+
+describe('undeclared keys are dropped from the result', () => {
+  test('an object hands back only the keys it declares, at any depth', () => {
+    const User = Type.Object({ name: Type.String(), tags: Type.Array(Type.Object({ label: Type.String() })) })
+    expect(validate(User, { name: 'x', role: 'admin', tags: [{ label: 'a', color: 'red' }] })).toEqual({ success: true, data: { name: 'x', tags: [{ label: 'a' }] } })
+  })
+
+  test('additionalProperties: true keeps them, false still rejects them', () => {
+    expect(validate(Type.Object({ a: Type.String() }, { additionalProperties: true }), { a: 'x', b: 1 }) as unknown).toEqual({ success: true, data: { a: 'x', b: 1 } })
+    expect(validate(Type.Object({ a: Type.String() }, { additionalProperties: false }), { a: 'x', b: 1 }).success).toBe(false)
+  })
+
+  test('records, additionalProperties schemas and Unknown keep what they cover', () => {
+    expect(validate(Type.Record(Type.String(), Type.Number()), { a: 1, b: 2 })).toEqual({ success: true, data: { a: 1, b: 2 } })
+    expect(validate(Type.Object({ a: Type.String() }, { additionalProperties: Type.Number() }), { a: 'x', b: '2' }) as unknown).toEqual({ success: true, data: { a: 'x', b: 2 } })
+    expect(validate(Type.Object({ meta: Type.Unknown() }), { meta: { any: { thing: 1 } } })).toEqual({ success: true, data: { meta: { any: { thing: 1 } } } })
+  })
+
+  test('declarations add up across intersection members and the union variants a value matches', () => {
+    const Both = Type.Intersect([Type.Object({ a: Type.String() }), Type.Object({ b: Type.String() })])
+    expect(validate(Both, { a: 'x', b: 'y', c: 'z' })).toEqual({ success: true, data: { a: 'x', b: 'y' } })
+    const Shape = Type.Union([
+      Type.Object({ kind: Type.Literal('circle'), radius: Type.Number() }),
+      Type.Object({ kind: Type.Literal('square'), side: Type.Number() }),
+    ])
+    expect(validate(Shape, { kind: 'square', side: 2, radius: 1 })).toEqual({ success: true, data: { kind: 'square', side: 2 } })
+  })
+
+  test('a Dependent keeps the keys its condition names', () => {
+    const S = Type.Dependent(Type.Object({ kind: Type.Literal('a') }), Type.Object({ n: Type.Number() }), Type.Object({ m: Type.Number() }))
+    expect(validate(S, { kind: 'a', n: 1, x: 0 })).toEqual({ success: true, data: { kind: 'a', n: 1 } })
+    expect(validate(S, { kind: 'b', m: 1, x: 0 }) as unknown).toEqual({ success: true, data: { kind: 'b', m: 1 } })
+  })
+
+  test('a read projection of a database row returns the declared columns only', () => {
+    const User = Type.Object({ id: Type.Readonly(Type.String()), password: Type.Writeonly(Type.String()), name: Type.String() })
+    expect(validate(Type.Read(User), { id: '1', password: 'h', name: 'n', internal_flag: true })).toEqual({ success: true, data: { id: '1', name: 'n' } })
+  })
+
+  test('the caller\'s object is left alone', () => {
+    const input = { a: 'x', b: 1 }
+    validate(Type.Object({ a: Type.String() }), input)
+    expect(input).toEqual({ a: 'x', b: 1 })
+  })
+})

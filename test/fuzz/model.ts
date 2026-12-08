@@ -161,6 +161,16 @@ export function code(model: Model, fallback?: string): string {
 }
 
 // ─── Values valid against the full schema ────────────────────────────────────
+// Objects that don't forbid other keys sometimes carry one nothing declares
+// (generated keys never start with "stray"): validation drops it, so the
+// oracle, which copies declared keys only, never expects it.
+
+function stray(out: Record<string, unknown>, next: () => number): Record<string, unknown> {
+  if (next() < 0.3)
+    out.stray = next() < 0.5 ? 'x' : { nested: 1 }
+  return out
+}
+
 // Required fields with a default are sometimes left out: Default fills them.
 
 export function value(model: Model, next: () => number, depth = 0): unknown {
@@ -179,14 +189,14 @@ export function value(model: Model, next: () => number, depth = 0): unknown {
     case 'string': return `s${Math.floor(next() * 100)}`
     case 'number': return Math.floor(next() * 100)
     case 'boolean': return next() < 0.5
-    case 'object': return fill(model.props)
+    case 'object': return model.strict ? fill(model.props) : stray(fill(model.props), next)
     case 'array': return Array.from({ length: Math.floor(next() * 3) }, () => value(model.item, next, depth + 1))
     case 'record': return Object.fromEntries(Array.from({ length: Math.floor(next() * 3) }, (_, i) => [`r${i}`, value(model.value, next, depth + 1)]))
     case 'union': {
       const branch = model.branches[Math.floor(next() * model.branches.length)]!
-      return { kind: branch.kind, ...fill(branch.props) }
+      return stray({ kind: branch.kind, ...fill(branch.props) }, next)
     }
-    case 'intersect': return Object.assign({}, ...model.members.map(fill))
+    case 'intersect': return stray(Object.assign({}, ...model.members.map(fill)), next)
     case 'cyclic': {
       const out = fill(model.props)
       if (depth < 6 && next() < 0.5)

@@ -402,8 +402,9 @@ describe('projection semantics', () => {
     const open = { explicit: Type.Object(fields, { additionalProperties: true }), default: Type.Object(fields) }
     for (const [kind, schema] of Object.entries(open)) {
       const read = Type.Read(schema)
-      // Validation is unchanged: extras stay, cut keys are stripped.
-      expect(validate(read, { name: 'a', extra: 1, password: 'x' }) as unknown).toEqual({ success: true, data: { name: 'a', extra: 1 } })
+      // Cut keys are stripped; an extra key stays where additionalProperties: true says so.
+      const data = kind === 'explicit' ? { name: 'a', extra: 1 } : { name: 'a' }
+      expect(validate(read, { name: 'a', extra: 1, password: 'x' }) as unknown).toEqual({ success: true, data })
       for (const target of targets) {
         const output = gen(read, 'output', target)
         expect(output.not, `${kind} ${target}`).toEqual({ anyOf: [{ required: ['password'] }, { required: ['token'] }] })
