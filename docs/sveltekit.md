@@ -65,6 +65,34 @@ export const signup = form(Type.Write(User), async (user) => {
 
 `db` stands for your data layer. The age arrives as the string `'42'` and reaches the handler as the number `42`; `'abc'` is reported on the `age` field. `Type.Write(User)` has no `id`, so a crafted request can't set one.
 
+A key the schema doesn't declare is dropped from what the handler receives, so `user` can go straight into the insert: a crafted `role=admin` field never reaches it.
+
+## Checkboxes, whitespace and messages
+
+An unchecked checkbox sends nothing, so SvelteKit refuses a form schema whose input has a required boolean. Give the field a default: `Type.Boolean({ default: false })` is optional in the schema's input type and always a `boolean` in the handler ([Input and output types](./validation.md#input-and-output-types)).
+
+`trim: true` trims a text field before it is checked, so a name made of spaces fails `minLength: 1`. `errorMessage` sets the text shown for a field, and as a function it runs on every submission, so it can read the language of the request through `getRequestEvent()`:
+
+```ts
+// src/routes/settings/settings.remote.ts
+import { form, getRequestEvent } from '$app/server'
+import { Type } from 'typebox-standard-schema'
+
+const t = (en: string, de: string) => () => getRequestEvent().locals.locale === 'de' ? de : en
+
+const Settings = Type.Object({
+  name: Type.String({ trim: true, minLength: 1, errorMessage: t('Enter your name', 'Namen eingeben') }),
+  newsletter: Type.Boolean({ default: false }),
+})
+
+export const save = form(Settings, async ({ name, newsletter }) => {
+  // name: string, trimmed; newsletter: boolean
+  await db.saveSettings({ name, newsletter })
+})
+```
+
+`locals.locale` stands for wherever your app keeps the language, set in a `handle` hook. To translate every message rather than one field's, use [`setErrorMessage`](./validation.md#custom-messages) once, in `hooks.server.ts`.
+
 ## Queries and commands
 
 `query` and `command` take a schema the same way:

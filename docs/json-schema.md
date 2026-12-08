@@ -52,7 +52,7 @@ In an OpenAPI document generated from these, the request body has no `id` and th
 `input` and `output` differ in two ways:
 
 - **Defaults.** Validation fills a missing property from its `default`, so `input` leaves such properties optional and `output` marks them required. A function `default` (computed on each validation) has no JSON form: the property is treated the same way, but the `default` keyword is left out.
-- **Cut keys of open objects.** A TypeBox object accepts additional properties unless it says `additionalProperties: false`. When a projection cuts a field from such an object (`Type.Read` cutting `password`), validation strips that key from the result, but extra keys still pass. So `output` forbids the cut keys by name, and a consumer that checks or trims a value by the JSON Schema alone can't let a `password` through:
+- **Cut keys of open objects.** A TypeBox object accepts additional properties unless it says `additionalProperties: false`. When a projection cuts a field from such an object (`Type.Read` cutting `password`), validation strips that key from the result, but by JSON Schema alone extra keys still pass. So `output` forbids the cut keys by name, and a consumer that checks or trims a value by the JSON Schema alone can't let a `password` through:
 
   ```ts
   Type.Read(User)['~standard'].jsonSchema.output({ target: 'draft-2020-12' })
@@ -62,6 +62,10 @@ In an OpenAPI document generated from these, the request body has no `id` and th
   The rule is written as `not` + `required`, so every target can express it, OpenAPI 3.0 included. If the object already has its own `not`, the rule goes into `allOf` beside it. A closed object (`additionalProperties: false`) needs no rule and gets none. `input` stays silent: a cut key sent in is accepted and dropped, not refused.
 
   The rule follows what validation removes beyond the object itself. In a union, a key one branch cuts is forbidden on the other branches too, unless a branch declares it (as a property, a pattern or an `additionalProperties` schema): `Type.Read(Type.Union([{ kind: 'a', secret: Writeonly }, { kind: 'b' }]))` refuses `{ kind: 'b', secret }` as well. In a `Type.Dependent`, a key the `if` marks is forbidden on `then`, and on `else` unless it declares the key.
+
+Neither side says that validation drops undeclared keys (see [Strip](./validation.md#pipeline)): the object stays open, as written, so a client that sends an extra key is not refused by a tool checking against `input`.
+
+Dates and bigints travel as strings: `Type.Date()` is `{ type: 'string', format: 'date-time', 'x-native-type': 'date' }` and `Type.BigInt()` is `{ type: 'string', pattern: '^-?[0-9]+$', 'x-native-type': 'bigint' }` on both sides. A bigint `default`, `const` or `enum` value is written as a decimal string; bigint bounds (`minimum`, ...) are left out. `x-native-type` is the key oRPC uses. A `Type.Codec` is described by its encoded side. The validation-only options `trim` and `errorMessage` are left out.
 
 Every call builds a fresh object. Some consumers (the AI SDK is one) modify the schema they receive, and that can't reach your schema or the next caller.
 
@@ -108,20 +112,20 @@ const schema = Tree['~standard'].jsonSchema.input({
 
 ### What can't be converted
 
-Some TypeBox kinds have no JSON Schema form: `Type.BigInt`, `Type.Undefined`, `Type.Void`, `Type.Symbol`, `Type.Function`. Converting a schema that contains one throws an error naming the kind. Keywords a target can't express (`if`/`then`/`else` in OpenAPI 3.0, `unevaluatedProperties` in draft-07) throw too, instead of silently changing what the schema means.
+Some TypeBox kinds have no JSON Schema form: `Type.Undefined`, `Type.Void`, `Type.Symbol`, `Type.Function`. Converting a schema that contains one throws an error naming the kind. Keywords a target can't express (`if`/`then`/`else` in OpenAPI 3.0, `unevaluatedProperties` in draft-07) throw too, instead of silently changing what the schema means.
 
 Every conversion error is a plain `Error` whose message starts with `typebox-standard-schema:`. It is thrown synchronously by `input()` / `output()`, so a generator that converts schemas at startup fails at startup:
 
 | Message (after the prefix) | Cause |
 | --- | --- |
 | `unsupported JSON Schema target "…" (supported: draft-2020-12, draft-07, openapi-3.0)` | `target` is none of the three |
-| `type "bigint" has no JSON Schema representation` (or `undefined`, `void`, `symbol`, ...) | a kind listed above |
+| `type "undefined" has no JSON Schema representation` (or `void`, `symbol`, ...) | a kind listed above |
 | `"…" cannot be expressed in draft-07` | `unevaluatedProperties`, `unevaluatedItems`, `$dynamicRef`, `$dynamicAnchor`, `$anchor`, `minContains` or `maxContains` |
 | `"…" cannot be expressed in OpenAPI 3.0` | `if`, `then`, `else`, `contains`, `minContains`, `maxContains`, `propertyNames`, `dependentRequired`, `dependentSchemas`, `dependencies`, `unevaluatedProperties`, `unevaluatedItems`, `$dynamicRef` or `$dynamicAnchor` |
 | `recursive schema "Node" cannot be expressed in OpenAPI 3.0 without components; …` | a `Type.Cyclic` with `target: 'openapi-3.0'` and no `libraryOptions.components` |
 | `components.schemas.Node already holds a different schema` | the `components` bag you passed already has another schema under that name |
 | `cannot resolve $ref "…"` | a `$ref` that points to nothing in the schema |
-| `schema is not JSON-serializable (…)` | the schema object itself holds something `JSON.stringify` refuses, e.g. a `bigint` default |
+| `schema is not JSON-serializable (…)` | the schema object itself holds something `JSON.stringify` refuses, e.g. a cycle |
 | `only object schemas can be converted` | the root is not a schema object (a boolean schema, say) |
 
 A [`Type.Refine`](./custom-formats.md#refinements) check is a function and is left out of the output without an error.

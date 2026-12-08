@@ -4,6 +4,52 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org) (0.x — minor may break).
 
+## [Unreleased]
+
+### Changed
+
+- **Undeclared keys are dropped from the validated value.** An object schema
+  that lists its keys and says nothing about the rest (no
+  `additionalProperties`, no `unevaluatedProperties`) now returns only the
+  keys it declares, at any depth, as Zod's and Valibot's objects and TypeBox's
+  own `Value.Parse` do. `validate(Type.Object({ name: Type.String() }),
+  { name: 'x', role: 'admin' })` used to return `role` too, which a handler
+  spreading the result into a database call would pass on. Declarations add
+  up across intersection members, the union variants the value matches and
+  the `Type.Dependent` branch taken. **Upgrading:** where undeclared keys are
+  wanted, say so with `additionalProperties: true`.
+- **`Type.Codec` values are decoded by validation.** `validate`, `parse` and
+  `~standard.validate` return what the decode callbacks make of the checked
+  value, and the output type says so; they used to return the encoded value,
+  to be decoded with `Value.Decode`. A decode callback that throws throws out
+  of `validate`. **Upgrading:** drop the `Value.Decode` call after
+  validation.
+- **A failed union reports one issue** — the issues of the one branch the
+  value can only have meant, or a single `anyOf` issue — in every schema, not
+  only recursive ones. A branch is also ruled out by a literal of the value's
+  own type that differs, so `'nope'` against `Type.Union([Type.String({
+  format: 'url' }), Type.Literal('')])` gets the `format` issue alone.
+- **The input and output types of validation differ** where it fills a
+  default or decodes a codec: a property with a `default` is optional in
+  `StandardSchemaV1.InferInput` and always present in `InferOutput`,
+  `Type.Optional` or not. `validate` and `parse` return the output type. A
+  SvelteKit form with a `Type.Boolean({ default: false })` checkbox now
+  compiles.
+- **`Type.BigInt` has a JSON Schema** instead of an error: a decimal string,
+  `{ type: 'string', pattern: '^-?[0-9]+$', 'x-native-type': 'bigint' }`.
+  Validation converts a decimal string or an exact integer number to a
+  `bigint`.
+
+### Added
+
+- `Type.Date()`: an RFC 3339 date-time string or a `Date` in, a `Date` out;
+  JSON Schema `{ type: 'string', format: 'date-time', 'x-native-type': 'date' }`.
+- `errorMessage` on any schema (a string, or a function of the issue run on
+  every validation) and `setErrorMessage()` for every issue. A missing field
+  takes the field's own message.
+- `trim: true` on `Type.String`: the string is trimmed before it is checked.
+- `InferInput<T>`, `InferOutput<T>`, `TDate` and `ErrorMessage` types.
+
 ## [0.4.1] — 2026-12-05
 
 ### Fixed

@@ -33,6 +33,8 @@ Most TypeScript frameworks now accept any [Standard Schema](https://standardsche
 | Standard JSON Schema | ✅ | ✅ (4.2+) | via `toStandardJsonSchema()` | ✅ (2.1.28+) |
 | Request/response shapes from one schema | `Type.Write` / `Type.Read` from `readOnly` / `writeOnly` marks | `.omit()` / `.pick()` by hand | `omit()` / `pick()` by hand | `.omit()` / `.pick()` by hand |
 | Coercion of form and query strings | built into `validate` | `z.coerce.*` per field | `pipe()` with a transform per field | morphs per field |
+| Undeclared object keys | dropped (`additionalProperties: true` keeps them) | dropped (`z.looseObject` keeps them) | dropped (`v.looseObject` keeps them) | kept (`"+": "delete"` drops them) |
+| Custom messages | `errorMessage` on the schema, `setErrorMessage()` for all | `error` on the schema, `z.config({ customError })` | a message argument, `setGlobalMessage()` | `.configure({ message })` |
 
 The Standard JSON Schema column comes from the [spec's list of implementers](https://standardschema.dev/json-schema#what-schema-libraries-support-this-spec).
 
@@ -40,7 +42,7 @@ The Standard JSON Schema column comes from the [spec's list of implementers](htt
 
 With Zod, Valibot or ArkType the library's own objects are the source of truth, and JSON Schema is generated from them when a tool asks. With TypeBox the source of truth already is JSON Schema: `JSON.stringify(User)` already is that document, every constraint in place, so no converter can drop one on the way. What `~standard.jsonSchema.input()` / `output()` add on top is the per-direction view: the projection for requests or responses, definitions hoisted for the target, and the OpenAPI 3.0 dialect ([JSON Schema](./json-schema.md)).
 
-The flip side is that what JSON Schema can't describe lives outside the document. A check that compares two fields is a `Type.Refine` callback ([Refinements](./custom-formats.md#refinements)): it runs on every validation but never appears in the emitted JSON Schema. A transform that turns a string into a `Date` is a `Type.Codec`, and validation hands back the string; decoding is a separate `Value.Decode` step ([Codecs](./validation.md#codecs)). In Zod both are one-liners that run as part of parsing.
+The flip side is that what JSON Schema can't describe lives outside the document. A check that compares two fields is a `Type.Refine` callback ([Refinements](./custom-formats.md#refinements)): it runs on every validation but never appears in the emitted JSON Schema. A transform that turns a string into something else is a `Type.Codec`: validation checks the string and hands back the decoded value ([Codecs](./validation.md#codecs)), but the JSON Schema can only describe the string. Dates and bigints have their own types that keep a JSON form ([Dates and bigints](./validation.md#dates-and-bigints)).
 
 ## Other ways to use TypeBox with Standard Schema
 
@@ -59,7 +61,14 @@ Concepts map closely:
 | `.optional()` | `Type.Optional(...)` |
 | `.default(x)` | `{ default: x }` in the options |
 | `z.enum(['a', 'b'])` | `Type.Union([Type.Literal('a'), Type.Literal('b')])` |
-| `z.infer<typeof S>` | `Static<typeof S>` |
+| `z.string().trim().min(1)` | `Type.String({ trim: true, minLength: 1 })` |
+| `z.string({ error: 'Required' })` | `Type.String({ errorMessage: 'Required' })` |
+| `z.date()` / `z.bigint()` | `Type.Date()` / `Type.BigInt()` |
+| `.transform(fn)` | `Type.Codec(...).Decode(fn).Encode(...)` |
+| `z.looseObject({ ... })` | `Type.Object({ ... }, { additionalProperties: true })` |
+| `z.strictObject({ ... })` | `Type.Object({ ... }, { additionalProperties: false })` |
+| `z.infer<typeof S>`, `z.output<typeof S>` | `InferOutput<typeof S>` |
+| `z.input<typeof S>` | `InferInput<typeof S>` |
 | `S.safeParse(v)` | `validate(S, v)` |
 | `S.parse(v)` | `parse(S, v)` |
 | `z.coerce.number()` | `Type.Number()`: `validate` converts `'42'` already |

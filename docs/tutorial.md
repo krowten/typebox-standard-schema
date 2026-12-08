@@ -270,7 +270,7 @@ export type Store = ReturnType<typeof createStore>
 
 Two things here matter for the schemas:
 
-- **Queries select the exact columns a schema describes.** An object schema allows keys it doesn't declare, and `Type.Read` removes only the fields it cuts, so a `SELECT *` would send `user_id` or `password_hash` straight to the client. Selecting named columns (and renaming `created_at` to `createdAt`) makes each row match `PublicUser` or `NoteView` exactly. If you'd rather have the schema reject extra keys, give it `additionalProperties: false`.
+- **Queries select the exact columns a schema describes.** Validation drops keys a schema doesn't declare, so even a `SELECT *` row validated with `PublicUser` would lose `password_hash`; but a row that skips validation on its way out would not. Selecting named columns (and renaming `created_at` to `createdAt`) makes each row match `PublicUser` or `NoteView` exactly, validated or not.
 - **The stored form is converted where it differs from the schema.** SQLite has no boolean, so `pinned` comes back as `0` or `1`. Validation [converts only strings](./validation.md#pipeline), never numbers, so `toNote` turns it into a boolean before the row goes anywhere.
 
 Sessions store a SHA-256 hash of each token rather than the token, so a leaked database doesn't sign anyone in.

@@ -12,25 +12,32 @@ description: "Validate with TypeBox and get coerced values, applied defaults and
 
 1. **Clone** — the input is copied first; your original value is never mutated, and the result is always a new object, never the one you passed in. The copy is what `structuredClone` would make: plain objects and arrays come back as plain objects and arrays with the same keys in the same order, a getter is read while copying and never again (a payload with something `structuredClone` has to handle, such as a `Date`, may have it read more than once during the copy), and shared references and cycles stay shared. `Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer` and typed arrays are copied as what they are. A class instance comes back as a plain object of its own enumerable properties, so its methods and prototype are gone. Data `structuredClone` refuses, such as a function or a symbol somewhere inside, falls back to a structural copy that passes those values through as they are: validation never throws on weird input, it reports it.
 2. **Default** — missing values — absent keys and `undefined` — with a `default` annotation are filled in before anything is converted (except through `Type.Partial` — see [Projections](./projections.md#partial-updates)). A `default` that is a function is called on every validation and its result is used, so `Type.String({ default: () => crypto.randomUUID() })` gives each record its own id. A default goes through Convert and Check like any other value, so a wrong default is reported, not trusted.
-3. **Convert** — form-friendly coercion, so values read from `FormData`, a query string or `process.env` validate without manual parsing. Pass a plain object, not the `FormData` instance itself — e.g. `Object.fromEntries(formData)`, collecting repeated keys and files yourself where your form has them. Only strings are converted, by [Ajv's `coerceTypes`](https://ajv.js.org/coercion.html) rules, and only when the result means the same thing:
+3. **Convert** — form-friendly coercion, so values read from `FormData`, a query string or `process.env` validate without manual parsing. Pass a plain object, not the `FormData` instance itself — e.g. `Object.fromEntries(formData)`, collecting repeated keys and files yourself where your form has them. Only strings are converted (the bigint and `Type.Date` rows below are the exceptions), by [Ajv's `coerceTypes`](https://ajv.js.org/coercion.html) rules, and only when the result means the same thing:
 
    | To | From |
    | --- | --- |
    | number, integer | a numeric string: `'42'`, `' 4.5 '`, `'1e3'` (as in Ajv, anything JavaScript's `Number()` reads as a finite number, so `'0x10'` is 16 too) |
-   | a `Type.Enum` or `Type.BigInt` member | a string TypeBox converts to it: `'1'` for `Type.Enum([0, 1])` |
+   | a `Type.Enum` member | a string TypeBox converts to it: `'1'` for `Type.Enum([0, 1])` |
+   | bigint | a decimal integer string: `'-12345678901234567890'`; also a JSON number that is an exact integer (`42`, not `1.5` or `2 ** 60`) |
+   | a `Type.Date` | a `Date` instance, checked as the date-time string it stands for (an invalid `Date` fails as a `date-time` format) |
    | boolean | `'true'`, `'false'` |
    | null | `''` |
    | array | a lone string, as a one-item array (a form field sent once) |
 
-   Any other string fails validation: `''` and `'abc'` are not numbers (for an enum or a bigint either), `'1.5'` is not an integer, `'Infinity'` is not a JSON number, `'1'` and `'yes'` are not booleans. Values that aren't strings are never converted, so in a JSON body `null`, `true` or `123` where the schema wants something else is reported, not turned into `0`, `1` or `'123'`. A value that already passes is left alone: `'5'` stays a string in `Type.Union([Type.Number(), Type.String()])`. `undefined` means "no value": it has already received its default in the previous step or is reported as missing.
+   Any other string fails validation: `''` and `'abc'` are not numbers (for an enum or a bigint either), `'1.5'` is not an integer, `'Infinity'` is not a JSON number, `'1'` and `'yes'` are not booleans. Apart from the bigint and `Date` rows, values that aren't strings are never converted, so in a JSON body `null`, `true` or `123` where the schema wants something else is reported, not turned into `0`, `1` or `'123'`. A value that already passes is left alone: `'5'` stays a string in `Type.Union([Type.Number(), Type.String()])`. `undefined` means "no value": it has already received its default in the previous step or is reported as missing.
+
+   A string schema with `trim: true` (`Type.String({ trim: true, minLength: 1 })`) has its value trimmed here, before the Check, so `'   '` fails `minLength: 1` and `' ann@example.com '` passes `format: 'email'` and comes back trimmed. This happens even when the untrimmed string would pass, unlike the conversions above.
 4. **Check** — the JIT-compiled validator judges the data *as it arrived*: every constraint, `if`/`not`/`oneOf` included, sees what the full schema would see. The one allowance: a field the projection cut may be missing — it is still checked against its own schema when present, and a `Type.Read` of an `additionalProperties: false` schema still accepts a full database row. A client-supplied `readOnly` field of the wrong type is therefore an error rather than something quietly dropped (unless Convert can turn it into the right type: `id: '7'` for an integer id is converted, then stripped). Compilation happens once per schema (cached by identity), on first use — so treat a schema as immutable once it has validated anything: editing it in place afterwards (`schema.minimum = 10`) is not picked up. Build a new schema instead.
-5. **Strip** — the fields a projection cut are deleted from the result: a `Type.Read` result can't carry a `writeOnly` secret, a `Type.Write` result can't carry a client-supplied `readOnly` id. This is what makes a projection an actual boundary rather than a description. It follows the data through nested objects, arrays, tuples, records, unions, intersections, `Type.Dependent` branches (a field marked in `if` included), `Type.Cyclic` definitions and `$ref`s (JSON pointers, `$id`, `$anchor`). A field cut by anything that applies to the value — an intersection member, the `Type.Dependent` branch taken, a union variant the value matches — is removed, whatever else applies alongside it: a record beside it, or nested in the same variant, keeps nothing. Only another variant of the same union, one the value matches as well, may keep it by declaring the field. A field cut by a variant the value does not match is removed too, unless something that applies declares it: a variant that merely tolerates extra keys never echoes back another variant's secret. Nothing else is touched: an undeclared key the schema allows stays.
+5. **Strip** — the fields a projection cut are deleted from the result: a `Type.Read` result can't carry a `writeOnly` secret, a `Type.Write` result can't carry a client-supplied `readOnly` id. This is what makes a projection an actual boundary rather than a description. It follows the data through nested objects, arrays, tuples, records, unions, intersections, `Type.Dependent` branches (a field marked in `if` included), `Type.Cyclic` definitions and `$ref`s (JSON pointers, `$id`, `$anchor`). A field cut by anything that applies to the value — an intersection member, the `Type.Dependent` branch taken, a union variant the value matches — is removed, whatever else applies alongside it: a record beside it, or nested in the same variant, keeps nothing. Only another variant of the same union, one the value matches as well, may keep it by declaring the field. A field cut by a variant the value does not match is removed too, unless something that applies declares it: a variant that merely tolerates extra keys never echoes back another variant's secret.
+
+   **Undeclared keys** are removed too, as Zod's and Valibot's objects remove them: an object that lists its keys (`properties`, `patternProperties`) and says nothing about others (no `additionalProperties`, no `unevaluatedProperties`) hands back only the keys it declares, at any depth. `validate(Type.Object({ name: Type.String() }), { name: 'x', role: 'admin' })` returns `{ name: 'x' }`, so a handler that spreads the result into a database call never receives a key the schema doesn't mention. The declarations of everything that applies at a position add up: intersection members, the union variants the value matches, the `Type.Dependent` branch taken and the keys its `if` names. `additionalProperties: true` keeps undeclared keys (`Type.Object({ ... }, { additionalProperties: true })`); an `additionalProperties` schema, `Type.Record` and `Type.Unknown` keep what they describe; `additionalProperties: false` still rejects them in the Check.
 
    Marks count where they describe a field: on a property schema, in an object, intersection member, union variant or `Type.Dependent` branch (a field marked in `if` included). A mark on a `Type.Cyclic` definition, an array item or a record value describes the value there, not a field, and cuts nothing. When a `Type.Dependent`'s `if` reads a field the projection cuts, the result is the validated data minus that field; checked against the projection's own `if` again, it may fall into the other branch. A `$ref` that can't be resolved while there are fields to cut fails the validation (`$ref` issue) rather than guessing.
+6. **Decode** — every [`Type.Codec`](#codecs) value, `Type.Date` included, is replaced by what its decode callback returns. Decoding comes last, on the value that is handed back.
 
 ## Errors
 
-Error reporting follows TypeBox's, issue for issue — except in schemas that recurse (`Type.Cyclic`) and branch (unions), where collecting every error of every branch would take exponential time: there a failed union reports the issues of the branch the value meant (a tagged union, told apart by a literal discriminator) or a single `anyOf` issue.
+Each failed rule gives one issue, as in TypeBox, with one exception: a failed union reports either the issues of the one branch the value can only have meant or a single `anyOf` issue, never the issues of every branch. A branch is ruled out when its type, or a literal (its own or a discriminator property's), can't match the value. So `5` against `Type.Union([Type.String({ format: 'url' }), Type.Literal('')])` gives one `anyOf` issue, `'nope'` gives the `format` issue of the URL branch, and a tagged union reports the variant its tag names. Collecting every branch's errors would also take exponential time on recursive unions.
 
 Two `Type.Cyclic` with the same definition name in one schema collide in TypeBox's own reference resolution — name definitions uniquely.
 
@@ -39,6 +46,26 @@ Data that can't be validated at all — cyclic data where a union or recursive s
 ## Targets and parse
 
 A full schema validates against its **write projection** — inputs are the common case. A projection obtained from `Type.Read`/`Type.Write` validates as itself. `Type.Partial`, `Type.Required`, `Type.Pick` and `Type.Omit` of a projection are still that projection, and so are `Type.Evaluate` and `Type.Index` of one and `Type.Interface([projection], {})` with no properties of its own. A schema built around one — `Type.Array(Type.Read(User))`, `Type.Object({ user: Type.Read(User) })`, `Type.Intersect([Type.Read(A), Type.Read(B)])` — is a new full schema and validates as its write projection, except that the nested projection keeps its own shape: the users in `Type.Array(Type.Read(User))` keep `id`. `Type.Composite` and `Type.Evaluate` merge a projection into a new object, which is projected as a whole. An explicit `Type.Read` or `Type.Write` around the whole tree projects every node, nested projections included. Details and examples are under [Nesting projections](./projections.md#nesting-projections). The static type follows: `validate(User, ...)` returns the write shape (the `readOnly` fields it strips are gone from the type too), `validate(Type.Read(User), ...)` returns the read shape.
+
+### Input and output types
+
+What validation accepts and what it returns differ where it fills a default or decodes a codec, and the types say so, like Zod's `z.input` / `z.output`:
+
+| | input (`StandardSchemaV1.InferInput`, `InferInput<T>`) | output (`StandardSchemaV1.InferOutput`, `InferOutput<T>`, what `validate` and `parse` return) |
+| --- | --- | --- |
+| a property with a `default` | optional | always present, `Type.Optional` or not |
+| `Type.Date()` | `string \| Date` | `Date` |
+| a `Type.Codec` | the encoded type | the decoded type |
+
+```ts
+import type { InferInput, InferOutput } from 'typebox-standard-schema'
+
+const Settings = Type.Object({ newsletter: Type.Boolean({ default: false }), name: Type.String() })
+type In = InferInput<typeof Settings> // { newsletter?: boolean, name: string }
+type Out = InferOutput<typeof Settings> // { newsletter: boolean, name: string }
+```
+
+TypeBox drops options from types, so the default is recorded by the factories of this package's `Type`: `String`, `Number`, `Integer`, `Boolean`, `BigInt`, `Null`, `Unknown`, `Any`, `Literal`, `Enum`, `Union`, `Array`, `Object`, `Tuple` and `Date`. A `default` passed to another factory (`Type.Record`, `Type.Unsafe`) still works at runtime, but the types treat the property as required on both sides. `Type.Partial` drops defaults (see [Projections](./projections.md#partial-updates)) and its type does too. `Static<typeof T>` is TypeBox's own type of the schema as written: neither projected nor defaulted, with codecs on their encoded side.
 
 When you want the data or an exception rather than a result object, use `parse` — same pipeline, same target rules:
 
@@ -74,7 +101,7 @@ Errors come back as flat, form-ready issues:
 
 ```ts
 type ValidationIssue = {
-  message: string // English text from typebox
+  message: string // English text from TypeBox, unless you set your own (see below)
   keyword: string // ajv-style: 'required', 'format', 'minLength', ...
   params: Record<string, unknown> // e.g. { format: 'email' } — enough for i18n mapping
   path: (string | number)[] // ['info', 'height'] — field path segments
@@ -95,30 +122,71 @@ A missing-properties error is fanned out into one issue per field (with `path` p
 | `unreadable` | reading the data threw, e.g. a getter; `message` is the thrown error's | `{}` |
 | `$ref` | a `$ref` could not be resolved while removing the fields a projection cut | `{ $ref }` |
 
+### Custom messages
+
+An `errorMessage` option on a schema replaces the message of every issue that schema raises. It is a string, or a function of the issue that is called on every validation, so it can answer in the language of the request at hand; a function that returns `undefined` keeps the default. A missing field takes the field's own message, as in Zod and Valibot:
+
+```ts
+const Signup = Type.Object({
+  name: Type.String({ minLength: 1, trim: true, errorMessage: 'Enter your name' }),
+  age: Type.Integer({ minimum: 18, errorMessage: issue => issue.keyword === 'minimum' ? 'You must be 18 or older' : undefined }),
+})
+
+validate(Signup, {}) // issues: [{ path: ['name'], keyword: 'required', message: 'Enter your name', ... }, ...]
+```
+
+`setErrorMessage(callback)` sets a message for every issue whose schema has no `errorMessage`, including the ones this package raises itself (`circular`, `depth`, ...); `setErrorMessage(undefined)` removes it. The callback runs during validation, which is synchronous, so it can read per-request state, such as SvelteKit's `getRequestEvent()` or an `AsyncLocalStorage`:
+
+```ts
+import { setErrorMessage } from 'typebox-standard-schema'
+
+// locale() stands for wherever your app keeps the language of the request
+setErrorMessage((issue) => {
+  if (locale() !== 'de')
+    return undefined
+  if (issue.keyword === 'required')
+    return 'Pflichtfeld'
+  if (issue.keyword === 'minLength')
+    return `Mindestens ${issue.params.limit} Zeichen`
+  return undefined
+})
+```
+
+Neither `errorMessage` nor `trim` appears in the JSON Schema output.
+
 `schema['~standard'].validate` returns the same issues, as `{ issues }` instead of `{ success: false, errors }`, and `{ value }` on success. It is synchronous: it never returns a Promise.
 
 ## Codecs
 
-`Type.Codec` describes a value that is stored one way and used another, for example an ISO string that the application wants as a `Date`. Validation checks the stored form and returns it unchanged, and the static type says so. Decode afterwards with `Value.Decode`:
+`Type.Codec` describes a value that travels one way and is used another, for example a comma-separated string the application wants as an array. Validation checks the encoded form and then decodes it, so `validate`, `parse` and `~standard.validate` hand back the decoded value, and the output type says so:
 
 ```ts
-import { Type, validate, Value } from 'typebox-standard-schema'
+import { Type, validate } from 'typebox-standard-schema'
 
-const Timestamp = Type.Codec(Type.String({ format: 'date-time' }))
-  .Decode(value => new Date(value))
-  .Encode(date => date.toISOString())
+const Tags = Type.Codec(Type.String())
+  .Decode(value => value.split(','))
+  .Encode((tags: string[]) => tags.join(','))
 
-const Event = Type.Object({ at: Timestamp })
+const Post = Type.Object({ tags: Tags })
 
-const result = validate(Event, { at: '2026-01-01T00:00:00Z' })
-if (result.success) {
-  result.data.at // '2026-01-01T00:00:00Z', typed as string
-  const event = Value.Decode(Event, result.data)
-  event.at // a Date
-}
+const result = validate(Post, { tags: 'news,tech' })
+if (result.success)
+  result.data.tags // ['news', 'tech'], typed as string[]
 ```
 
-`Value.Encode` goes the other way before you send the data out. Neither runs inside `validate`, `parse` or `~standard.validate`, so a framework that validates through Standard Schema hands you the stored form.
+A decode callback that throws throws out of `validate` and `parse`: decode only what the Check has already made safe to decode. Encoding is not part of validation; call `Value.Encode(Post, data)` before you send data out. The JSON Schema of a codec describes its encoded side.
+
+## Dates and bigints
+
+`Type.Date()` is a `Date` in your code and an RFC 3339 date-time string on the wire. Validation accepts the string (`'2026-12-08T10:00:00Z'`, `'2026-12-08T13:00:00+03:00'`) or a `Date` instance and returns a `Date`; a date without a time, or an invalid `Date`, fails with `keyword: 'format'` and `params: { format: 'date-time' }`. It takes the usual options (`description`, `default`, ...). Its JSON Schema on both sides is
+
+```json
+{ "type": "string", "format": "date-time", "x-native-type": "date" }
+```
+
+`x-native-type` is the key oRPC uses to tell a tool which native type a string stands for. A calendar date without a time is better left a string: `Type.String({ format: 'date' })`, since a `Date` at midnight shifts a day across time zones.
+
+`Type.BigInt()` accepts a `bigint`, a decimal integer string or an exactly representable integer number, and returns a `bigint`. Its JSON Schema is `{ type: 'string', pattern: '^-?[0-9]+$', 'x-native-type': 'bigint' }`. To send either back out as JSON, encode it yourself: `JSON.stringify` writes a `Date` as its ISO string but throws on a `bigint`.
 
 ## `Value`
 
