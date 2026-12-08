@@ -47,6 +47,16 @@ All notable changes to this package are documented here. The format follows
   Validation converts a decimal string or an exact integer number to a
   `bigint`.
 
+- **The input is no longer copied up front.** Every stage copies only what
+  it changes, so the result shares what needed no change with the input, and
+  valid data that needs no change comes back as the very object passed in, as
+  TypeBox's compiled `Parse` does. A second compiled check tells whether any
+  undeclared key is there to drop. Valid data validates several times faster.
+  The input is still never written to. **Upgrading:** code that changes the
+  result in place and expects the input to stay as it was should copy the
+  result first. Class instances and `Date`s under `Type.Any`/`Type.Unknown`
+  come back as they are, not as plain-object copies.
+
 ### Added
 
 - `Type.Date()`: an RFC 3339 date-time string or a `Date` in, a `Date` out;

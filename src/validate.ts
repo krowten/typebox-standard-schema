@@ -126,6 +126,33 @@ function propertyOf(schema: unknown, key: string): unknown {
 // target compiles standalone — no context; the cache only starts over when
 // the format registry changes (see format.ts).
 const validators = compiledCache<TSchema, Validator>()
+const sealedValidators = compiledCache<TSchema, Validator>()
+
+// The schema with additionalProperties: false on every closed object (see
+// isClosed()), compiled: passing it means no undeclared key anywhere the
+// strip would look. `if` and `not` are left as they are — sealing them would
+// change which branch a value takes, or loosen what `not` refuses — and a
+// stricter object in an intersection member or a union variant only makes
+// the check fail, which merely sends the value through the strip.
+function sealedFor(twin: TSchema): Validator {
+  let validator = sealedValidators().get(twin)
+  if (!validator)
+    sealedValidators().set(twin, validator = Compile(seal(twin, new Map())))
+  return validator
+}
+
+function seal(schema: TSchema, done: Map<TSchema, TSchema>): TSchema {
+  if (!isNode(schema))
+    return schema
+  let sealed = done.get(schema)
+  if (!sealed) {
+    const { overrides } = rebuildChildren(schema, { next: child => seal(child, done) })
+    if (isClosed(schema))
+      overrides.additionalProperties = false
+    done.set(schema, sealed = Object.keys(overrides).length ? cloneWith(schema, overrides) : schema)
+  }
+  return sealed
+}
 
 function compiledFor(target: TSchema): Validator {
   let validator = validators().get(target)
@@ -1291,33 +1318,52 @@ function isStackOverflow(error: unknown): boolean {
     || (error.name === 'InternalError' && /recursion/i.test(error.message)))
 }
 
-// Shared pipeline: Clone → Convert (coerce FormData strings → numbers/
-// booleans) → Default → Check against the lenient twin (the data as it
-// arrived, cut fields optional) → strip (delete what the projection cut).
-// Convert and Default run on the twin too, so they see the same shape the
-// Check does. The return shape is the Standard Schema v1 result.
+// Shared pipeline: Default → Check against the lenient twin (the data as it
+// arrived, cut fields optional) → Convert and Check again if it failed →
+// strip (what the projection cut, and undeclared keys) → decode. Every stage
+// copies what it changes and nothing else, so the caller's data is never
+// written to, and the result shares whatever needed no change with it — when
+// nothing changes, the result is the data itself, as with TypeBox's own
+// compiled Parse. The return shape is the Standard Schema v1 result.
 function run(target: TSchema, data: unknown): { value: unknown } | { issues: ValidationIssue[] } {
+  const twin = traitsOf(target).cuts ? twinOf(target) : target
+  // Compiled outside the data phase below, so a broken schema throws loudly.
+  const validator = compiledFor(twin)
+  let result: { value: unknown } | { issues: ValidationIssue[] }
+  try {
+    result = judgeData(twin, target, validator, data)
+  }
+  catch (error) {
+    if (isUnresolved(error))
+      throw error
+    // Reading the data threw: a getter, a Proxy trap. Copy it first, as
+    // structuredClone would, reading every value once — a read that fails
+    // there is an issue of the data — and validate the copy. A schema error
+    // throws again from the copy's run.
+    let cloned: unknown
+    try {
+      cloned = cloneValue(data)
+    }
+    catch (failure) {
+      return { issues: [isStackOverflow(failure) ? depthIssue() : unreadableIssue(failure)] }
+    }
+    result = judgeData(twin, target, validator, cloned)
+  }
+  // Decoding writes the decoded values into the object it is given, and the
+  // result may share objects with the caller's data: decode a copy of it.
+  // A decode callback that throws throws out of validate.
+  if ('value' in result && traitsOf(twin).codecs)
+    return { value: DecodeUnsafe({}, twin, cloneValue(result.value)) }
+  return result
+}
+
+function judgeData(twin: TSchema, target: TSchema, validator: Validator, data: unknown): { value: unknown } | { issues: ValidationIssue[] } {
   const { recursive, cuts } = traitsOf(target)
-  const twin = cuts ? twinOf(target) : target
   // The twin, not the target: a cut field's schema comes back in it, defaults
   // and all.
   const { defaults } = traitsOf(twin)
-  const validator = compiledFor(twin)
 
-  let cloned: unknown
-  try {
-    cloned = cloneValue(data)
-  }
-  catch (error) {
-    // Reading `data` failed outright — a throwing getter is the realistic
-    // cause, during structuredClone's own read or cloneShape's fallback walk.
-    // That is a property of the data, not of the schema or its compilation,
-    // so it becomes an ordinary issue instead of an uncaught exception. So is
-    // data nested deeper than the clone itself can recurse.
-    return { issues: [isStackOverflow(error) ? depthIssue() : unreadableIssue(error)] }
-  }
-
-  if (recursive && hasCycle(cloned))
+  if (recursive && hasCycle(data))
     return { issues: [circularIssue()] }
 
   try {
@@ -1328,7 +1374,7 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
     // a union's other branch default its way into the result. Defaults come
     // first, as in TypeBox's own Parse: a missing value gets its default, not
     // whatever Convert would make of `undefined`.
-    const defaulted = defaults ? applyDefaults(twin, cloned) : cloned
+    const defaulted = defaults ? applyDefaults(twin, data) : data
     // Data that already passes needs no conversion (Convert leaves valid
     // values as they are) — the common case, and Convert is the costly stage.
     // Unless a string must be trimmed first: '  ' passes minLength: 1 as it
@@ -1344,15 +1390,13 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
     // not the schema describes them; and Convert chasing a self-referencing
     // hand-written schema ($ref: '#' under anyOf) in circles. For acyclic
     // data the value is judged once more without the coercion stages — a
-    // valid payload still passes. Only an overflow is caught, and only here,
-    // in the data phase — the schema compiled above, outside this try, so a
-    // broken schema still throws loudly.
+    // valid payload still passes. Only an overflow is caught here.
     if (!isStackOverflow(error))
       throw error
-    if (hasCycle(cloned))
+    if (hasCycle(data))
       return { issues: [circularIssue()] }
     try {
-      return judge(validator, twin, target, cuts, cloned)
+      return judge(validator, twin, target, cuts, data)
     }
     catch (retry) {
       if (isStackOverflow(retry))
@@ -1363,25 +1407,18 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
 }
 
 function judge(validator: Validator, twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
-  if (!validator.Check(value)) {
+  if (!validator.Check(value))
     return { issues: toIssues(collectErrors(twin, value), value) }
-  }
   return accept(twin, target, cuts, value)
 }
 
-// The tail of judge() for a value the twin has already accepted: strip, then
-// decode. Decoding comes last, on the value as it will be handed back, the
-// way Zod's and Valibot's transforms run after their checks; a decode
-// callback that throws throws out of validate. The value is this run's own
-// copy, so decoding it in place touches nothing of the caller's.
+// The tail of judge() for a value the twin has already accepted: the strip.
+// With nothing to cut, a second compiled Check — the twin with every closed
+// object closed for real — tells in one pass whether any undeclared key is
+// there to drop; valid data seldom has one, and then nothing is walked.
 function accept(twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
-  const result = stripped(twin, target, cuts, value)
-  return 'value' in result && traitsOf(twin).codecs ? { value: DecodeUnsafe({}, twin, result.value) } : result
-}
-
-function stripped(twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
   const { closed, tangled } = traitsOf(twin)
-  if (!cuts && !closed)
+  if (!cuts && (!closed || sealedFor(twin).Check(value)))
     return { value }
   if (!tangled)
     return { value: stripPlain(twin, value) }

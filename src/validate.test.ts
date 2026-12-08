@@ -499,23 +499,15 @@ describe('hostile and degenerate input', () => {
     expect(validate(schema, payload).success).toBe(true)
   })
 
-  test('the clone fallback reconstructs Dates instead of flattening them', () => {
-    // A function elsewhere in the payload forces the manual clone. The Date
-    // must arrive intact — Object.entries would flatten it to {} — but as a
-    // fresh clone, not the same reference: sharing it by reference would let
-    // Convert/Default write into a schema-described position on the
-    // caller's own Date if one ever appeared there (see the class-instance
-    // mutation test below, which is the same hazard for a plain instance).
+  test('values the schema does not describe pass through as they are', () => {
     const stamp = new Date('2026-01-01')
-    const anything = Type.Object({ d: Type.Any() })
-    const result = validate(anything, { d: stamp, cb: () => 1 })
+    const callback = (): number => 1
+    const result = validate(Type.Object({ d: Type.Any(), cb: Type.Any() }), { d: stamp, cb: callback })
 
     expect(result.success).toBe(true)
     if (result.success) {
-      const cloned = (result.data as { d: unknown }).d
-      expect(cloned).toBeInstanceOf(Date)
-      expect(cloned).not.toBe(stamp)
-      expect((cloned as Date).getTime()).toBe(stamp.getTime())
+      expect((result.data as { d: unknown }).d).toBe(stamp)
+      expect((result.data as { cb: unknown }).cb).toBe(callback)
     }
   })
 
@@ -579,7 +571,7 @@ describe('hostile and degenerate input', () => {
 
 // Plain data is copied by hand rather than by structuredClone; everything
 // here is a place where a naive copy would come out different.
-describe('the copy of the input is the one structuredClone makes', () => {
+describe('the input is never written to; what needs no change is shared', () => {
   const copyOf = (data: unknown): unknown => {
     const result = validate(Type.Unknown(), data)
     if (!result.success)
@@ -587,31 +579,32 @@ describe('the copy of the input is the one structuredClone makes', () => {
     return result.data
   }
 
-  test('a fresh copy all the way down, the input untouched', () => {
+  test('data that needs no change comes back as it is', () => {
     const input = { rows: [{ id: '1', tags: ['a'], author: { name: 'Ada' } }] }
-    const before = structuredClone(input)
-    const out = copyOf(input) as typeof input
-
-    expect(out).toEqual(input)
-    expect(out).not.toBe(input)
-    expect(out.rows).not.toBe(input.rows)
-    expect(out.rows[0]).not.toBe(input.rows[0])
-    expect(out.rows[0]!.tags).not.toBe(input.rows[0]!.tags)
-    expect(out.rows[0]!.author).not.toBe(input.rows[0]!.author)
-    expect(input).toEqual(before)
+    expect(copyOf(input)).toBe(input)
+    const Rows = Type.Object({ rows: Type.Array(Type.Object({ id: Type.String(), tags: Type.Array(Type.String()), author: Type.Object({ name: Type.String() }) })) })
+    expect(parse(Rows, input)).toBe(input)
   })
 
-  test('shared references stay shared, cycles stay cycles', () => {
-    const leaf = { n: 1 }
-    const shared = copyOf({ a: leaf, b: [leaf] }) as { a: object, b: object[] }
-    expect(shared.a).toBe(shared.b[0]!)
-    expect(shared.a).not.toBe(leaf)
+  test('a change copies its path and shares the rest; the input is untouched', () => {
+    const Rows = Type.Object({ rows: Type.Array(Type.Object({ n: Type.Number(), tags: Type.Array(Type.String()) })), meta: Type.Object({ v: Type.String() }) })
+    const input = { rows: [{ n: '1', tags: ['a'] }, { n: 2, tags: ['b'] }], meta: { v: 'x' }, stray: true }
+    const before = structuredClone(input)
+    const out = parse(Rows, input) as unknown as typeof input
 
+    expect(out).toEqual({ rows: [{ n: 1, tags: ['a'] }, { n: 2, tags: ['b'] }], meta: { v: 'x' } } as never)
+    expect(input).toEqual(before)
+    expect(out).not.toBe(input)
+    expect(out.rows[0]).not.toBe(input.rows[0])
+    expect(out.rows[0]!.tags).toBe(input.rows[0]!.tags)
+    expect(out.rows[1]).toBe(input.rows[1])
+    expect(out.meta).toBe(input.meta)
+  })
+
+  test('shared references and cycles are left as they are', () => {
     const cyclic: { id: string, self?: unknown } = { id: 'x' }
     cyclic.self = cyclic
-    const out = copyOf(cyclic) as typeof cyclic
-    expect(out.self).toBe(out)
-    expect(out).not.toBe(cyclic)
+    expect(copyOf(cyclic)).toBe(cyclic)
   })
 
   test('array holes and named array properties survive', () => {
@@ -629,35 +622,24 @@ describe('the copy of the input is the one structuredClone makes', () => {
     expect({ ...out.groups }).toEqual({ x: 'b' })
   })
 
-  test('prototypes, getters and an own __proto__ key come out as structuredClone has them', () => {
-    const bare = copyOf(Object.assign(Object.create(null), { id: 'x' })) as object
-    expect(Object.getPrototypeOf(bare)).toBe(Object.prototype)
-
+  test('prototypes and an own __proto__ key are left as they are; a getter that throws is an issue', () => {
     const proto = copyOf(JSON.parse('{"__proto__":{"x":1},"y":2}')) as object
     expect(Object.hasOwn(proto, '__proto__')).toBe(true)
     expect(Object.getPrototypeOf(proto)).toBe(Object.prototype)
 
-    const getter = copyOf({
-      get id() {
-        return 'x'
-      },
-    }) as object
-    expect(Object.getOwnPropertyDescriptor(getter, 'id')).toEqual({ value: 'x', writable: true, enumerable: true, configurable: true })
-
-    const instance = copyOf(new (class {
+    const Instance = class {
       id = 'x'
-      get upper(): string {
-        return this.id.toUpperCase()
-      }
-    })()) as object
-    expect(Object.getPrototypeOf(instance)).toBe(Object.prototype)
-    expect(instance).toEqual({ id: 'x' })
+    }
+    const instance = new Instance()
+    expect(parse(Type.Object({ id: Type.String() }), instance)).toBe(instance as never)
 
-    const stamp = new Date('2026-01-01')
-    const dated = copyOf({ at: stamp }) as { at: Date }
-    expect(dated.at).toBeInstanceOf(Date)
-    expect(dated.at).not.toBe(stamp)
-    expect(dated.at.getTime()).toBe(stamp.getTime())
+    const hostile = {
+      get id(): string {
+        throw new Error('no access')
+      },
+    }
+    const result = validate(Type.Object({ id: Type.String() }), hostile)
+    expect(result.success ? [] : result.errors.map(issue => [issue.keyword, issue.message])).toEqual([['unreadable', 'no access']])
   })
 
   test('a stripped object keeps an own __proto__ key and the key order', () => {

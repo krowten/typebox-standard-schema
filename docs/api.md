@@ -51,7 +51,7 @@ Every schema built with `Type` (and every adopted one) has a `~standard` propert
 | --- | --- |
 | `version` | `1` |
 | `vendor` | `'typebox'` |
-| `validate(value)` | Synchronous. `{ value }` with the validated copy, or `{ issues }` with [`ValidationIssue`](./validation.md#issue-shape)s. Same pipeline and target as `validate(schema, value)`. |
+| `validate(value)` | Synchronous. `{ value }` with the validated value (it shares unchanged parts with the input, see [Pipeline](./validation.md#pipeline)), or `{ issues }` with [`ValidationIssue`](./validation.md#issue-shape)s. Same pipeline and target as `validate(schema, value)`. |
 | `types` | Type-only, never set at runtime: what `StandardSchemaV1.InferInput` / `InferOutput` read: `InferInput<T>` and `InferOutput<T>`. Both describe the validated shape; they differ where a `default` is filled or a codec decoded. |
 | `jsonSchema.input(options)`, `jsonSchema.output(options)` | See [JSON Schema & OpenAPI](./json-schema.md). |
 

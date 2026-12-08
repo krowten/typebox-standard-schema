@@ -16,6 +16,7 @@
 //   own       — the result satisfies the projection's own schema
 //   stable    — validating the result again changes nothing
 //   parity    — validate(), parse() and ~standard.validate agree
+//   untouched — the input is the same after every call as before it
 //   json      — ~standard.jsonSchema (draft-2020-12): input and output are
 //               plain JSON (a JSON round trip changes nothing, no `~` keys),
 //               both compile in Ajv, and output accepts the data validate()
@@ -106,6 +107,7 @@ function runCase(model: Model, full: TSchema, variant: Variant, input: unknown, 
     return [{ check: 'no-throw', message: `building the schema threw: ${(error as Error).message}` }]
   }
   try {
+    const snapshot = JSON.stringify(data)
     const result = validate(schema, data)
     const started = performance.now()
     validate(schema, data)
@@ -124,6 +126,8 @@ function runCase(model: Model, full: TSchema, variant: Variant, input: unknown, 
     }
     if (result.success ? !same(standard, { value: result.data }) || !same(parsed, result.data) : !same(standard, { issues: result.errors }) || !same(thrown?.issues, result.errors))
       fails.push({ check: 'parity', message: 'validate(), parse() and ~standard.validate disagree' })
+    if (JSON.stringify(data) !== snapshot)
+      fails.push({ check: 'untouched', message: 'validation changed the input' })
 
     if (result.success && !dependent) {
       // Defaults are not filled through nested Type.Cyclic, so there the
