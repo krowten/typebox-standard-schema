@@ -357,15 +357,26 @@ describe('contract', () => {
     expect(() => (S as any)['~standard'].jsonSchema.input(undefined)).toThrow(/unsupported JSON Schema target/)
   })
 
-  test('kinds with no JSON Schema meaning throw instead of leaking type: "bigint"', () => {
-    const makes = [() => Type.BigInt(), () => Type.Undefined(), () => Type.Void(), () => Type.Symbol(), () => Type.Function([], Type.Void()), () => Type.Object({ a: Type.BigInt() })]
+  test('kinds with no JSON Schema meaning throw', () => {
+    const makes = [() => Type.Undefined(), () => Type.Void(), () => Type.Symbol(), () => Type.Function([], Type.Void()), () => Type.Object({ a: Type.Undefined() })]
     for (const make of makes)
       expect(() => gen(make(), 'input', 'draft-2020-12')).toThrow(/no JSON Schema representation/)
-    expect(() => gen(Type.BigInt(), 'output', 'draft-07')).toThrow('typebox-standard-schema: type "bigint" has no JSON Schema representation')
+    expect(() => gen(Type.Symbol(), 'output', 'draft-07')).toThrow('typebox-standard-schema: type "symbol" has no JSON Schema representation')
   })
 
-  test('a BigInt literal (not JSON-serializable) throws a clear error', () => {
-    expect(() => gen(Type.Literal(10n as any), 'input', 'draft-07')).toThrow(/schema is not JSON-serializable/)
+  test('a bigint is a decimal string marked with x-native-type, in every target', () => {
+    for (const target of targets) {
+      expect(gen(Type.BigInt({ minimum: 0n as never, default: 5n as never, description: 'n' }), 'input', target)).toMatchObject({ 'type': 'string', 'pattern': '^-?[0-9]+$', 'x-native-type': 'bigint', 'default': '5', 'description': 'n' })
+      expect(gen(Type.BigInt({ minimum: 0n as never }), 'output', target).minimum).toBeUndefined()
+    }
+    expect(gen(Type.Literal(10n as any), 'input', 'draft-07')).toMatchObject({ 'type': 'string', 'const': '10', 'x-native-type': 'bigint' })
+  })
+
+  test('a date is a date-time string marked with x-native-type, on both sides', () => {
+    for (const target of targets) {
+      for (const io of ['input', 'output'] as const)
+        expect(gen(Type.Date({ description: 'when' }), io, target)).toMatchObject({ 'type': 'string', 'format': 'date-time', 'x-native-type': 'date', 'description': 'when' })
+    }
   })
 })
 

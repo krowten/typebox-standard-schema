@@ -237,6 +237,14 @@ const nullSchema = (): Node => ({ nullable: true, enum: [null] })
 const isNullSchema = (value: unknown): boolean => isNode(value) && Object.keys(value).length === 2 && value.nullable === true && same(value.enum, [null])
 
 function adapt(n: Node, io: JsonSchemaIo, target: string): Node {
+  // A bigint travels as a decimal string; x-native-type (the key oRPC uses)
+  // tells a tool which type the string stands for. Its bounds were bigints,
+  // dropped on the way in (see emitJsonSchema).
+  if (n.type === 'bigint') {
+    n.type = 'string'
+    n.pattern = '^-?[0-9]+$'
+    n['x-native-type'] = 'bigint'
+  }
   // Representability: typebox has kinds with no JSON Schema meaning.
   const types = Array.isArray(n.type) ? n.type : n.type === undefined ? [] : [n.type]
   for (const type of types) {
@@ -572,6 +580,11 @@ export function emitJsonSchema(schema: object, io: JsonSchemaIo, options: JsonSc
     plain = JSON.parse(JSON.stringify(schema, (key, value) => {
       if (key === 'default' && typeof value === 'function')
         return computedDefault
+      // A bigint has no JSON form. As data (a default, a const, an enum or
+      // examples entry) it is written the way it travels, a decimal string;
+      // as a bound (minimum, multipleOf) of a string schema it means nothing.
+      if (typeof value === 'bigint')
+        return /^(?:default|const|\d+)$/.test(key) ? String(value) : undefined
       // Validation-only options: `trim: true` and a string errorMessage (a
       // function one has no JSON form anyway). A property named `trim` or
       // `errorMessage` is a schema, an object, and stays.

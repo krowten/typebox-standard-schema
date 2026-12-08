@@ -394,6 +394,13 @@ function convertWith(memo: Memo): Stage {
     }
     if (node.trim === true && typeof value === 'string')
       return value.trim()
+    // Type.Date: a Date instance is checked as the string it stands for (an
+    // invalid one as a string no date-time format accepts).
+    if (node['x-native-type'] === 'date' && value instanceof Date)
+      return Number.isNaN(value.getTime()) ? String(value) : value.toISOString()
+    // A JSON number where a bigint belongs, when it is an exact integer.
+    if (kind === 'BigInt' && typeof value === 'number' && Number.isSafeInteger(value))
+      return globalThis.BigInt(value)
     if (typeof kind === 'string' && leafKinds.has(kind) && typeof value === 'string') {
       if (typeof node.type === 'string')
         return toType(node.type, value)
@@ -420,6 +427,8 @@ function toType(type: string, value: string): unknown {
     }
     case 'boolean':
       return value === 'true' ? true : value === 'false' ? false : value
+    case 'bigint':
+      return /^-?\d+$/.test(value) ? globalThis.BigInt(value) : value
     case 'null':
       return value === '' ? null : value
     default:

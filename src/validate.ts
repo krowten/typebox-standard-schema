@@ -8,6 +8,7 @@ import type { StandardProps } from './standard'
 import type { TValidated } from './types'
 import OriginalType from 'typebox'
 import { Compile } from 'typebox/compile'
+import { DecodeUnsafe } from 'typebox/value'
 import { applyDefaults, convert, liftNested, trimsBelow } from './coerce'
 import { collectErrors } from './errors'
 import { compiledCache } from './format'
@@ -145,19 +146,20 @@ function compiledFor(target: TSchema): Validator {
 //   marked fields (see strip()). Without either, there is nothing to strip.
 // - `closed` — some object node lists its keys and says nothing about the
 //   rest (see isClosed()): undeclared keys have to be dropped.
+// - `codecs` — some node is a Type.Codec: the result is decoded last.
 // - `defaults` — some node carries a `default`; without one, Default is
 //   skipped.
 // - `tangled` — some node makes more than one schema apply at a position
 //   ($ref, a union, allOf, if, dependentSchemas, contains). Without one,
 //   strip() takes the direct path (stripPlain).
-type Traits = { recursive: boolean, cuts: boolean, closed: boolean, defaults: boolean, tangled: boolean }
+type Traits = { recursive: boolean, cuts: boolean, closed: boolean, defaults: boolean, codecs: boolean, tangled: boolean }
 
 const traits = new WeakMap<TSchema, Traits>()
 
 function traitsOf(target: TSchema): Traits {
   let found = traits.get(target)
   if (!found) {
-    found = { recursive: false, cuts: false, closed: false, defaults: false, tangled: false }
+    found = { recursive: false, cuts: false, closed: false, defaults: false, codecs: false, tangled: false }
     scan(target, found, new Set())
     traits.set(target, found)
   }
@@ -187,6 +189,7 @@ function scan(schema: TSchema, found: Traits, seen: Set<TSchema>): void {
   found.cuts ||= excludedOf(schema).length > 0 || isNode(node.if)
   found.closed ||= isClosed(schema)
   found.defaults ||= 'default' in node
+  found.codecs ||= '~codec' in node
   found.tangled ||= typeof node.$ref === 'string' || ['anyOf', 'oneOf', 'allOf', 'if', 'dependentSchemas', 'dependencies', 'contains'].some(key => key in node)
     // A key both a property and a pattern (or two patterns) cover gets both.
     || (isDictionary(node.patternProperties) && (isDictionary(node.properties) || Object.keys(node.patternProperties).length > 1))
@@ -1366,8 +1369,17 @@ function judge(validator: Validator, twin: TSchema, target: TSchema, cuts: boole
   return accept(twin, target, cuts, value)
 }
 
-// The tail of judge() for a value the twin has already accepted.
+// The tail of judge() for a value the twin has already accepted: strip, then
+// decode. Decoding comes last, on the value as it will be handed back, the
+// way Zod's and Valibot's transforms run after their checks; a decode
+// callback that throws throws out of validate. The value is this run's own
+// copy, so decoding it in place touches nothing of the caller's.
 function accept(twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
+  const result = stripped(twin, target, cuts, value)
+  return 'value' in result && traitsOf(twin).codecs ? { value: DecodeUnsafe({}, twin, result.value) } : result
+}
+
+function stripped(twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
   const { closed, tangled } = traitsOf(twin)
   if (!cuts && !closed)
     return { value }

@@ -4,7 +4,7 @@
 // compose by value (nested objects) — for recursive types use Type.Cyclic,
 // whose string refs resolve against its own inline $defs.
 
-import type { TEvaluate, TIndex, TInterface, TKeysToIndexer, TObject, TOmit, TPartial, TPick, TProperties, TRequired, TSchema, TSchemaOptions } from 'typebox'
+import type { TCodec, TEvaluate, TIndex, TInterface, TKeysToIndexer, TObject, TOmit, TPartial, TPick, TProperties, TRequired, TSchema, TSchemaOptions, TUnsafe } from 'typebox'
 import type { WithStandard } from './standard'
 import type { TComposite, TOverride, TRead, TReadonly, TReshaped, TWrite, TWriteonly } from './types'
 import OriginalType from 'typebox'
@@ -212,6 +212,9 @@ const custom: Record<string, unknown> = {
   Required: reshaping(wrapFactory(OriginalType.Required as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema, 'Required', true),
   Pick: reshaping(wrapFactory(OriginalType.Pick as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema, 'Pick'),
   Omit: reshaping(wrapFactory(OriginalType.Omit as (...a: unknown[]) => unknown) as (schema: TSchema, ...rest: unknown[]) => TSchema, 'Omit'),
+  Date: (options: TSchemaOptions = {}) => process(OriginalType.Codec(OriginalType.String({ ...options, 'format': 'date-time', 'x-native-type': 'date' }))
+    .Decode(value => new globalThis.Date(value))
+    .Encode((value: Date) => value.toISOString())),
   Cyclic: wrapFactory(function (this: unknown, ...args: unknown[]) {
     // Without a root name typebox builds { $defs } with no $ref: a schema that
     // accepts anything, so the marks in its definitions would cut nothing.
@@ -233,8 +236,14 @@ const custom: Record<string, unknown> = {
 // TReshaped so a projection passed in stays a projection statically too. So do
 // Evaluate, Index and Interface, in the cases rederive() keeps a projection:
 // one projection and nothing else (Interface with no properties of its own).
+// A date: an RFC 3339 date-time string on the wire, a Date in the validated
+// value. Validation accepts the string or a Date instance; the type says so
+// on the input side.
+export type TDate = TCodec<TUnsafe<string | Date>, Date>
+
 type CustomType = Omit<typeof OriginalType, 'Readonly' | 'Partial' | 'Required' | 'Pick' | 'Omit' | 'Evaluate' | 'Index' | 'Interface'> & {
   Read: <T extends TSchema>(schema: T, options?: ProjectionOptions) => TRead<T>
+  Date: (options?: TSchemaOptions) => TDate
   Write: <T extends TSchema>(schema: T, options?: ProjectionOptions) => TWrite<T>
   Readonly: <T extends TSchema>(schema: T) => TReadonly<T>
   Writeonly: <T extends TSchema>(schema: T) => TWriteonly<T>

@@ -12,7 +12,7 @@ import './augment'
 export { Format } from './format'
 export type { JsonSchemaOptions, JsonSchemaTarget } from './json-schema'
 export type { StandardProps, WithStandard } from './standard'
-export type { ProjectionOptions } from './type'
+export type { ProjectionOptions, TDate } from './type'
 export { adopt, Type } from './type'
 
 export type { TComposite, TOverride, TRead, TReadonly, TValidated, TWrite, TWriteonly } from './types'
