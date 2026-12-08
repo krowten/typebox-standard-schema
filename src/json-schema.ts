@@ -105,7 +105,13 @@ function decodeName(name: string): string {
 // against the nearest enclosing $defs entry (whose $id equals its key). Every
 // definition, however deeply nested, is lifted to one root map and refs become
 // real JSON pointers for the target.
-function hoist(root: Node, target: string): { node: Node, defs: Record<string, Node> } {
+//
+// With `named`, a node below the root that carries an `$id` is a named type:
+// it moves to the map under that name and every place it occurs becomes a
+// `$ref` to it, as Zod, Valibot and ArkType emit their named types. A tool
+// then sees one `User` used in three places rather than three copies, only
+// the first of them named.
+function hoist(root: Node, target: string, named: boolean): { node: Node, defs: Record<string, Node> } {
   // Null-prototype: a definition may be named '__proto__' or 'toString'.
   const defs: Record<string, Node> = Object.create(null)
   const sources = new Map<string, string>()
@@ -153,9 +159,9 @@ function hoist(root: Node, target: string): { node: Node, defs: Record<string, N
     if (pointer || !/[:/#]/.test(ref)) {
       const byId = pointer ? undefined : ids.get(ref)
       if (byId) {
-        const { name, isNew } = allocate(ref, byId)
+        const { name, isNew } = allocate(byId.$id as string, byId)
         if (isNew)
-          defs[name] = visit(byId, scopes)
+          defs[name] = visit(byId, scopes, true)
         return refPrefix[target]! + encodeName(name)
       }
       fail(`cannot resolve $ref "${ref}"`)
@@ -163,7 +169,15 @@ function hoist(root: Node, target: string): { node: Node, defs: Record<string, N
     return ref // '#', other pointers and absolute URIs stay as written
   }
 
-  function visit(node: Node, scopes: Scope[]): Node {
+  // `definition`: the node is the root or a definition already, so its own
+  // `$id` names it in place rather than moving it.
+  function visit(node: Node, scopes: Scope[], definition = false): Node {
+    if (named && !definition && typeof node.$id === 'string') {
+      const { name, isNew } = allocate(node.$id, node)
+      if (isNew)
+        defs[name] = visit(node, scopes, true)
+      return { $ref: refPrefix[target]! + encodeName(name) }
+    }
     let local = scopes
     const containers = (['$defs', 'definitions'] as const).filter(key => isNode(node[key]))
     if (containers.length) {
@@ -184,7 +198,7 @@ function hoist(root: Node, target: string): { node: Node, defs: Record<string, N
       }
       local = [scope, ...scopes]
       for (const [name, def] of fresh)
-        defs[name] = visit(def, local)
+        defs[name] = visit(def, local, true)
     }
     const out = mapChildren(node, child => visit(child, local), ['$defs', 'definitions'])
     delete out.$defs
@@ -194,7 +208,7 @@ function hoist(root: Node, target: string): { node: Node, defs: Record<string, N
     return out
   }
 
-  return { node: visit(root, []), defs }
+  return { node: visit(root, [], true), defs }
 }
 
 // `$id` stays where the author put it, so a consumer that cannot pass
@@ -600,7 +614,7 @@ export function emitJsonSchema(schema: object, io: JsonSchemaIo, options: JsonSc
     fail('only object schemas can be converted')
 
   delete plain.$schema // a foreign draft header (adopted schemas) is replaced below
-  const hoisted = hoist(plain, target)
+  const hoisted = hoist(plain, target, keepIds)
   settleIds(hoisted, keepIds)
   let root = transform(hoisted.node, io, target)
   const defs = Object.fromEntries(Object.entries(hoisted.defs).map(([name, def]) => [name, transform(def, io, target)]))

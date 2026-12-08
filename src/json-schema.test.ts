@@ -561,16 +561,40 @@ describe('definitions and refs', () => {
     expect(tree({ value: 1, children: [{ value: 'x', children: [] }] })).toBe(false)
   })
 
-  test('Ajv 2020 compiles a schema nested twice; the repeat loses its $id but not its rules', () => {
+  test('a named schema is a definition, referenced everywhere it occurs', () => {
     const Address = Type.Object({ city: Type.String({ minLength: 1 }) }, { $id: 'Address' })
+    const Order = Type.Object({ billing: Address, shipping: Address, stops: Type.Array(Address) })
+    for (const target of ['draft-2020-12', 'draft-07'] as const) {
+      const out = gen(Order, 'input', target)
+      const ref = target === 'draft-07' ? '#/definitions/Address' : '#/$defs/Address'
+      expect(out.properties).toEqual({ billing: { $ref: ref }, shipping: { $ref: ref }, stops: { type: 'array', items: { $ref: ref } } })
+      expect((out.$defs ?? out.definitions).Address).toEqual({ type: 'object', required: ['city'], properties: { city: { type: 'string', minLength: 1 } } })
+      const check = (target === 'draft-2020-12' ? ajv2020() : ajv07()).compile(out)
+      expect(check({ billing: { city: 'a' }, shipping: { city: 'b' }, stops: [{ city: 'c' }] })).toBe(true)
+      expect(check({ billing: { city: 'a' }, shipping: { city: '' }, stops: [] })).toBe(false)
+    }
+  })
+
+  test('two different shapes under one name are numbered; keepIds: false inlines them unnamed', () => {
+    const User = Type.Object({ id: Type.Readonly(Type.String()), name: Type.String() }, { $id: 'User' })
+    const Page = Type.Object({ edit: User, author: Type.Read(User) })
+    const out = gen(Page, 'input', 'draft-2020-12')
+    expect(out.properties).toEqual({ edit: { $ref: '#/$defs/User' }, author: { $ref: '#/$defs/User_2' } })
+    expect(Object.keys(out.$defs.User.properties)).toEqual(['name'])
+    expect(Object.keys(out.$defs.User_2.properties)).toEqual(['id', 'name'])
+    const plain = Page['~standard'].jsonSchema.input({ target: 'draft-2020-12', libraryOptions: { keepIds: false } }) as any
+    expect(plain.$defs).toBeUndefined()
+    expect(plain.properties.edit).toEqual({ type: 'object', required: ['name'], properties: { name: { type: 'string' } } })
+  })
+
+  test('OpenAPI 3.0: named schemas go to components when given one, and are inlined otherwise', () => {
+    const Address = Type.Object({ city: Type.String() }, { $id: 'Address' })
     const Order = Type.Object({ billing: Address, shipping: Address })
-    const out = gen(Order, 'input', 'draft-2020-12')
-    expect(out.properties.billing.$id).toBe('Address')
-    expect(out.properties.shipping.$id).toBeUndefined()
-    expect({ ...out.properties.shipping, $id: 'Address' }).toEqual(out.properties.billing)
-    const check = ajv2020().compile(out)
-    expect(check({ billing: { city: 'a' }, shipping: { city: 'b' } })).toBe(true)
-    expect(check({ billing: { city: 'a' }, shipping: { city: '' } })).toBe(false)
+    const components: Record<string, any> = {}
+    const out = Order['~standard'].jsonSchema.input({ target: 'openapi-3.0', libraryOptions: { components } }) as any
+    expect(out.properties.billing).toEqual({ $ref: '#/components/schemas/Address' })
+    expect(components.schemas.Address).toEqual({ type: 'object', required: ['city'], properties: { city: { type: 'string' } } })
+    expect(gen(Order, 'input', 'openapi-3.0').properties.shipping).toEqual({ type: 'object', required: ['city'], properties: { city: { type: 'string' } } })
   })
 
   test('Ajv 2020 compiles the output of Type.Read over a named schema nested twice', () => {
@@ -579,18 +603,17 @@ describe('definitions and refs', () => {
     for (const [read, suffix] of [[Type.Read(Team), ''], [Type.Read(Team, { suffix: 'Read' }), 'Read']] as const) {
       const out = gen(read, 'output', 'draft-2020-12')
       expect(out.$id).toBe(`Team${suffix}`)
-      expect(out.properties.owner.$id).toBe(`Account${suffix}`)
-      expect(out.properties.members.items.$id).toBeUndefined()
+      expect(out.properties.owner).toEqual({ $ref: `#/$defs/Account${suffix}` })
+      expect(out.properties.members.items).toEqual({ $ref: `#/$defs/Account${suffix}` })
       const check = ajv2020().compile(out)
       expect(check({ owner: { id: 'o' }, members: [{ id: 'm' }] })).toBe(true)
-      // The cut key is forbidden at both occurrences, named or not.
+      // The cut key is forbidden at both occurrences.
       expect(check({ owner: { id: 'o', password: 'x' }, members: [] })).toBe(false)
       expect(check({ owner: { id: 'o' }, members: [{ id: 'm', password: 'x' }] })).toBe(false)
     }
   })
 
-  test('$id is dropped only where a validator could not read the document', () => {
-    // OpenAPI 3.0 never carries $id, and needs components for the recursive field.
+  test('the root keeps its $id; definitions are named by their key alone', () => {
     const Address = Type.Object({ city: Type.String() }, { $id: 'Address' })
     const Tree = Type.Cyclic({ Node: Type.Object({ value: Type.Number(), children: Type.Array(Type.Ref('Node')) }) }, 'Node')
     const Order = Type.Object({
@@ -602,13 +625,10 @@ describe('definitions and refs', () => {
     const value = { billing: { city: 'a' }, shipping: { city: 'b' }, tree: { value: 1, children: [] }, wrapped: { tree: { value: 2, children: [{ value: 3, children: [] }] } } }
     for (const target of ['draft-2020-12', 'draft-07'] as const) {
       const out = gen(Order, 'input', target)
-      // Kept: the root's own $id (it is the document's base) and the first Address.
       expect(out.$id).toBe('Order')
-      expect(out.properties.billing.$id).toBe('Address')
-      // Dropped: a repeat, a definition (named by its $defs key) and an $id above a local ref.
-      expect(out.properties.shipping.$id).toBeUndefined()
-      expect(Object.values(out.$defs ?? out.definitions).every((def: any) => !('$id' in def))).toBe(true)
-      expect(out.properties.wrapped.$id).toBeUndefined()
+      const defs = out.$defs ?? out.definitions
+      expect(Object.keys(defs).sort()).toEqual(['Address', 'Node', 'Wrapper'])
+      expect(Object.values(defs).every((def: any) => !('$id' in def))).toBe(true)
       const check = (target === 'draft-2020-12' ? ajv2020() : ajv07()).compile(out)
       expect(check(value), target).toBe(true)
       expect(check({ ...value, tree: { value: 'x', children: [] } }), target).toBe(false)

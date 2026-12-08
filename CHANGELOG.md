@@ -35,6 +35,13 @@ All notable changes to this package are documented here. The format follows
   `Type.Optional` or not. `validate` and `parse` return the output type. A
   SvelteKit form with a `Type.Boolean({ default: false })` checkbox now
   compiles.
+- **Named schemas are emitted as definitions.** A schema with an `$id` below
+  the root now goes to `$defs` (`definitions` in draft-07,
+  `components.schemas` in OpenAPI 3.0 with `components`) under that name, and
+  every place it occurs becomes a `$ref` to it, as Zod, Valibot and ArkType
+  emit named types. It used to stay inline, named at its first occurrence
+  only. Two different shapes under one name are numbered (`User`, `User_2`);
+  `keepIds: false` still inlines everything unnamed.
 - **`Type.BigInt` has a JSON Schema** instead of an error: a decimal string,
   `{ type: 'string', pattern: '^-?[0-9]+$', 'x-native-type': 'bigint' }`.
   Validation converts a decimal string or an exact integer number to a
