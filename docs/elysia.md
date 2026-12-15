@@ -54,8 +54,6 @@ new Elysia()
 
 `db` stands for your data layer. The request body is validated against `Type.Write(User)`, so a client can't set `id`: if it sends one, the field is dropped before the handler runs. The handler returns the whole row, and Elysia validates it against `Type.Read(User)`, which strips `password` from the response and types the handler's return value.
 
-A cut field that is present is still [checked against its own schema](./validation.md#pipeline) before it goes. A stored bcrypt hash passes `minLength: 8`, but a `maxLength` or `pattern` written for the plaintext password would reject the row; leave the column out of the row in that case.
-
 Query strings arrive as strings; [coercion](./validation.md) turns `page=2` into `2`, and the default fills it in when absent.
 
 ## Invalid input

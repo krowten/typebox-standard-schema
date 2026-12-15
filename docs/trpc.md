@@ -55,8 +55,6 @@ export type AppRouter = typeof appRouter
 
 `db` stands for your data layer. `insertUser` returns the whole row, password hash included; the output validator checks it against `Type.Read(User)` and strips `password` before it goes on the wire. On the client, `trpc.createUser.mutate()` takes `{ email: string, password: string }` and resolves to `{ id: number, email: string }`.
 
-A cut field that is present is still [checked against its own schema](./validation.md#pipeline) before it goes. A stored bcrypt hash passes `minLength: 8`, but a `maxLength` or `pattern` written for the plaintext password would reject the row; leave the column out of the row in that case.
-
 ## Every issue on the client
 
 tRPC puts only the first issue's message on the wire. To send every issue with its path, for a form that marks each field, copy them from the error's cause in an `errorFormatter`:

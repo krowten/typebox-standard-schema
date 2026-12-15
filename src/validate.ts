@@ -283,8 +283,26 @@ const twins = new WeakMap<TSchema, TSchema>()
 function twinOf(target: TSchema): TSchema {
   let twin = twins.get(target)
   if (!twin)
-    twins.set(target, twin = toTwin(target, { plain: new Map(), exclusive: new Map(), targets: oneOfTargets(target) }))
+    twins.set(target, twin = toTwin(target, { plain: new Map(), exclusive: new Map(), targets: oneOfTargets(target), loose: false }))
   return twin
+}
+
+// The loose twin: the same, except that a cut key outside any oneOf takes any
+// value. Tried only when the twin rejects the data — a value that is dropped
+// anyway should not fail the call — and its result must still pass the twin
+// (see retryLoosely), so a cut key that survives because another node keeps
+// it is held to the full schema after all. `undefined` when nothing would be
+// looser.
+const looseTwins = new WeakMap<TSchema, TSchema | null>()
+
+function looseTwinOf(target: TSchema): TSchema | undefined {
+  let twin = looseTwins.get(target)
+  if (twin === undefined) {
+    const pass: TwinPass = { plain: new Map(), exclusive: new Map(), targets: oneOfTargets(target), loose: true, loosened: false }
+    const built = toTwin(target, pass)
+    looseTwins.set(target, twin = pass.loosened ? built : null)
+  }
+  return twin ?? undefined
 }
 
 // Definitions a $ref under some oneOf points at: those are matched as oneOf
@@ -332,14 +350,13 @@ function oneOfTargets(target: TSchema): Set<TSchema> {
 // stays shared in the twin, instead of multiplying with every path to it.
 //
 // The re-declared key keeps the cut property's own schema — only its
-// requiredness is relaxed. A cut field's value is judged exactly as the full
-// schema would judge it: a client-supplied readOnly id of the wrong type is
-// an error, not something quietly dropped, and a key cut in one place but
-// kept by another (an intersection member declaring it too) can never slip
-// an otherwise invalid value through. Under a oneOf the cut key keeps its
+// requiredness is relaxed (in the loose twin, outside a oneOf, it takes any
+// value). The data is judged first as the full schema would judge it, so
+// branch matching and defaults inside a cut value behave exactly as there;
+// only data that fails is tried again loosely (see retryLoosely). Under a oneOf the cut key keeps its
 // requiredness as well: oneOf counts matching branches, and a branch that
 // demanded the key must still fail without it.
-type TwinPass = { plain: Map<TSchema, TSchema>, exclusive: Map<TSchema, TSchema>, targets: Set<TSchema> }
+type TwinPass = { plain: Map<TSchema, TSchema>, exclusive: Map<TSchema, TSchema>, targets: Set<TSchema>, loose: boolean, loosened?: boolean }
 
 function toTwin(schema: TSchema, pass: TwinPass, exclusive = false): TSchema {
   if (!isNode(schema))
@@ -390,7 +407,9 @@ function twinNode(schema: TSchema, pass: TwinPass, exclusive: boolean): TSchema 
       // branch where the key is an ordinary field and come back in the
       // result. Under a oneOf the key stays required, so the default stays
       // for it to match as the full schema does.
-      const placeholder = cut ? withoutOwnDefault(toTwin(cut.schema, pass, exclusive), exclusive) : OriginalType.Optional(OriginalType.Unknown())
+      const loosen = pass.loose && !exclusive
+      pass.loosened ||= loosen
+      const placeholder = cut && !loosen ? withoutOwnDefault(toTwin(cut.schema, pass, exclusive), exclusive) : OriginalType.Optional(OriginalType.Unknown())
       entries.splice(cut ? Math.min(cut.index, entries.length) : entries.length, 0, [key, placeholder])
       if (exclusive && cut?.required)
         required.add(key)
@@ -1340,6 +1359,11 @@ function isStackOverflow(error: unknown): boolean {
     || (error.name === 'InternalError' && /recursion/i.test(error.message)))
 }
 
+type Judged = { value: unknown } | { issues: ValidationIssue[] }
+
+// What judge() returns for a failed Check when told not to explain it.
+const unexplained: Judged = { issues: [] }
+
 // Shared pipeline: Default → Check against the lenient twin (the data as it
 // arrived, cut fields optional) → Convert and Check again if it failed →
 // strip (what the projection cut, and undeclared keys) → decode. Every stage
@@ -1351,9 +1375,12 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
   const twin = traitsOf(target).cuts ? twinOf(target) : target
   // Compiled outside the data phase below, so a broken schema throws loudly.
   const validator = compiledFor(twin)
-  let result: { value: unknown } | { issues: ValidationIssue[] }
+  // With a loose retry to come, the first pass doesn't collect issues: the
+  // retry's are the ones reported.
+  const loose = twin !== target ? looseTwinOf(target) : undefined
+  let result: Judged
   try {
-    result = judgeData(twin, target, validator, data)
+    result = judgeData(twin, target, validator, data, !loose)
   }
   catch (error) {
     if (isUnresolved(error))
@@ -1369,8 +1396,11 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
     catch (failure) {
       return { issues: [isStackOverflow(failure) ? depthIssue() : unreadableIssue(failure)] }
     }
-    result = judgeData(twin, target, validator, cloned)
+    data = cloned
+    result = judgeData(twin, target, validator, data, !loose)
   }
+  if (result === unexplained && loose)
+    result = retryLoosely(target, twin, validator, loose, data)
   // Copy-on-write like every stage before it. A decode callback that throws
   // throws out of validate.
   if ('value' in result && traitsOf(twin).codecs)
@@ -1378,7 +1408,20 @@ function run(target: TSchema, data: unknown): { value: unknown } | { issues: Val
   return result
 }
 
-function judgeData(twin: TSchema, target: TSchema, validator: Validator, data: unknown): { value: unknown } | { issues: ValidationIssue[] } {
+// A cut field whose value the full schema rejects: judged again by the loose
+// twin. Its issues are the ones reported when it rejects too — they leave out
+// the field nobody would have kept. When it accepts, the stripped result must
+// still pass the twin: a cut key that stays because another matching branch
+// declares it is part of the result and answers to its schema; if it doesn't,
+// the twin's own issues are collected after all.
+function retryLoosely(target: TSchema, twin: TSchema, validator: Validator, loose: TSchema, data: unknown): Judged {
+  const result = judgeData(loose, target, compiledFor(loose), data, true)
+  if ('issues' in result || validator.Check(result.value))
+    return result
+  return judgeData(twin, target, validator, data, true)
+}
+
+function judgeData(twin: TSchema, target: TSchema, validator: Validator, data: unknown, explain: boolean): Judged {
   const { recursive, cuts } = traitsOf(target)
   // The twin, not the target: a cut field's schema comes back in it, defaults
   // and all.
@@ -1402,7 +1445,7 @@ function judgeData(twin: TSchema, target: TSchema, validator: Validator, data: u
     // stands.
     if (!trimsBelow(twin) && validator.Check(defaulted))
       return accept(twin, target, cuts, defaulted)
-    return judge(validator, twin, target, cuts, convert(twin, defaulted))
+    return judge(validator, twin, target, cuts, convert(twin, defaulted), explain)
   }
   catch (error) {
     // Ways data alone overflows typebox's natively recursive walkers: a
@@ -1417,7 +1460,7 @@ function judgeData(twin: TSchema, target: TSchema, validator: Validator, data: u
     if (hasCycle(data))
       return { issues: [circularIssue()] }
     try {
-      return judge(validator, twin, target, cuts, data)
+      return judge(validator, twin, target, cuts, data, explain)
     }
     catch (retry) {
       if (isStackOverflow(retry))
@@ -1427,9 +1470,9 @@ function judgeData(twin: TSchema, target: TSchema, validator: Validator, data: u
   }
 }
 
-function judge(validator: Validator, twin: TSchema, target: TSchema, cuts: boolean, value: unknown): { value: unknown } | { issues: ValidationIssue[] } {
+function judge(validator: Validator, twin: TSchema, target: TSchema, cuts: boolean, value: unknown, explain: boolean): Judged {
   if (!validator.Check(value))
-    return { issues: toIssues(collectErrors(twin, value), value) }
+    return explain ? { issues: toIssues(collectErrors(twin, value), value) } : unexplained
   return accept(twin, target, cuts, value)
 }
 

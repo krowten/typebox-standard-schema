@@ -53,8 +53,6 @@ export default app
 - `Type.Write(User)` is the request shape. `id` is not part of it: the handler's type has no `id`, and if a client sends one anyway, it is dropped before the handler runs.
 - Hono doesn't check responses, so the route passes the row through `parse(Type.Read(User), row)`. The read projection drops `password`, and the response type is `{ id: number, email: string }`.
 
-A cut field that is present is still [checked against its own schema](./validation.md#pipeline) before it goes. A stored bcrypt hash passes `minLength: 8`, but a `maxLength` or `pattern` written for the plaintext password would reject the row; leave the column out of the row in that case.
-
 ## Query parameters
 
 Query values arrive as strings. [Coercion](./validation.md) turns them into the types the schema asks for, and defaults fill in what's missing:

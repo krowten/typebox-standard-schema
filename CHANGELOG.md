@@ -4,6 +4,22 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org) (0.x — minor may break).
 
+## [0.6.0] — 2026-12-15
+
+### Changed
+
+- **A field a projection cuts is dropped whatever its value.** It used to be
+  checked against its own schema before being removed, so
+  `Type.Write(Type.Object({ id: Type.Readonly(Type.String({ format: 'uuid' })), name: Type.String() }))`
+  rejected `{ id: '', name: 'n' }` — the empty hidden field a form sends for a
+  new record — although a valid `id` was dropped without a word. Now both are
+  dropped. The data is still checked as the full schema sees it first, so a
+  cut field matches union branches as before; only when that check fails is
+  it run again with every cut field accepting any value, and the result must
+  pass the first check. Data that fails for another reason no longer reports
+  the cut field among its issues. A cut field under a `oneOf` is still
+  checked, since it decides how many branches match.
+
 ## [0.5.1] — 2026-12-15
 
 ### Fixed

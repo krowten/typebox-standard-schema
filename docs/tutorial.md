@@ -126,7 +126,7 @@ The names at the bottom are the shapes the API actually uses:
 | `NoteView` = `Type.Read(Note)` | the whole note | every response with a note |
 | `NotePage` | `{ page, items }`, each item a whole note | the response of the note list |
 
-A cut field is not only missing from the type: a client that sends `id` with a new user has it removed before the handler runs, and a user row that still holds a `password` is stripped before it reaches the response. A cut field that is present is still checked against its own schema before it is removed, so `"id": 99` is dropped silently while `"id": "abc"` is rejected with a `400`, as any wrong value would be ([why](./validation.md#pipeline)). See [Projections](./projections.md).
+A cut field is not only missing from the type: a client that sends `id` with a new user has it removed before the handler runs, and a user row that still holds a `password` is stripped before it reaches the response. Whatever value a cut field holds, it is dropped, not rejected: `"id": 99` and `"id": "abc"` both disappear without an error ([details](./validation.md#pipeline)). See [Projections](./projections.md).
 
 `NotePatch` uses `Type.Partial`, which [removes defaults](./projections.md#partial-updates) as it makes fields optional. Without that, a PATCH of only the title would come back from validation with `body: ''` and `pinned: false` filled in, and would erase both.
 

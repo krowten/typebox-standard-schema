@@ -772,16 +772,35 @@ describe('projections actually remove excluded data, not just its description', 
     expect(parse(User, { name: 'n', id: 'forged' })).toEqual({ name: 'n' })
   })
 
-  test('a cut field is still judged by its own schema before it is removed', () => {
-    // The data is validated the way the full schema sees it; only the
-    // requiredness of a cut field is relaxed.
-    const User = Type.Object({ name: Type.String(), id: Type.Readonly(Type.String()) })
+  test('a cut field is dropped whatever its value', () => {
+    // It never reaches the result, so its value can't fail the call.
+    const User = Type.Object({ name: Type.String(), id: Type.Readonly(Type.String({ format: 'uuid' })) })
 
-    expect(validate(User, { name: 'n', id: { unvalidated: true } }).success).toBe(false)
-    expect(validate(User, { name: 'n' }).success).toBe(true)
+    expect(validate(User, { name: 'n', id: { unvalidated: true } })).toEqual({ success: true, data: { name: 'n' } })
+    expect(validate(Type.Write(User), { name: 'n', id: '' })).toEqual({ success: true, data: { name: 'n' } })
+    expect(validate(Type.Read(Type.Object({ name: Type.String(), pw: Type.Writeonly(Type.String({ minLength: 8 })) })), { name: 'n', pw: 1 }))
+      .toEqual({ success: true, data: { name: 'n' } })
   })
 
-  test('a key cut in one place but declared in another can\'t carry an invalid value', () => {
+  test('a cut field\'s value is not among the issues of data that fails anyway', () => {
+    const User = Type.Object({ name: Type.String(), id: Type.Readonly(Type.String({ format: 'uuid' })) })
+    const result = validate(User, { id: 'x' })
+
+    expect(result.success).toBe(false)
+    expect(result.success ? [] : result.errors.map(issue => issue.path)).toEqual([['name']])
+  })
+
+  test('a cut field is still judged first, so it can match a branch as on the full schema', () => {
+    const S = Type.Union([
+      Type.Object({ kind: Type.Literal('a'), id: Type.Readonly(Type.Number()) }),
+      Type.Object({ kind: Type.Literal('a'), id: Type.String() }),
+    ])
+
+    expect(parse(S, { kind: 'a', id: 'x' })).toEqual({ kind: 'a', id: 'x' } as never)
+    expect(parse(S, { kind: 'a', id: 1 })).toEqual({ kind: 'a' } as never)
+  })
+
+  test('a key cut in one place and declared in another is dropped, and the other declaration still applies', () => {
     const S = Type.Intersect([
       Type.Object({ b: Type.Array(Type.String()) }),
       Type.Union([
@@ -790,7 +809,8 @@ describe('projections actually remove excluded data, not just its description', 
       ]),
     ])
 
-    expect(validate(Type.Read(S), { b: ['x'], kind: 'q' }).success).toBe(Value.Check(S, { b: ['x'], kind: 'q' }))
+    expect(validate(Type.Read(S), { b: ['x'], kind: 'q' })).toEqual({ success: true, data: { kind: 'q' } } as never)
+    expect(validate(Type.Read(S), { b: 1, kind: 'q' }).success).toBe(false)
   })
 
   test('an explicitly allowed extra property survives', () => {
