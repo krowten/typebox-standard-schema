@@ -65,7 +65,7 @@ type In = InferInput<typeof Settings> // { newsletter?: boolean, name: string }
 type Out = InferOutput<typeof Settings> // { newsletter: boolean, name: string }
 ```
 
-TypeBox drops options from types, so the default is recorded by the factories of this package's `Type`: `String`, `Number`, `Integer`, `Boolean`, `BigInt`, `Null`, `Unknown`, `Any`, `Literal`, `Enum`, `Union`, `Array`, `Object`, `Tuple` and `Date`. A `default` passed to another factory (`Type.Record`, `Type.Unsafe`) still works at runtime, but the types treat the property as required on both sides. `Type.Partial` drops defaults (see [Projections](./projections.md#partial-updates)) and its type does too. `Static<typeof T>` is TypeBox's own type of the schema as written: neither projected nor defaulted, with codecs on their encoded side.
+TypeBox drops options from types, so the default is recorded by the factories of this package's `Type`: `String`, `Number`, `Integer`, `Boolean`, `BigInt`, `Null`, `Unknown`, `Any`, `Literal`, `Enum`, `Union`, `Intersect`, `Array`, `Object`, `Record`, `Tuple` and `Date`, at any depth and inside `Type.Optional`. A `default` passed to another factory (`Type.Unsafe`, for example) still works at runtime, but the types treat the property as required on both sides. `Type.Partial` drops defaults (see [Projections](./projections.md#partial-updates)) and its type does too. `Static<typeof T>` is TypeBox's own type of the schema as written: neither projected nor defaulted, with codecs on their encoded side.
 
 When you want the data or an exception rather than a result object, use `parse` — same pipeline, same target rules:
 

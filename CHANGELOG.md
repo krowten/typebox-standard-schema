@@ -4,6 +4,17 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org) (0.x — minor may break).
 
+## [Unreleased]
+
+### Fixed
+
+- **A default on a composite schema makes its field optional in the input
+  type.** `Type.Union`, `Type.Array`, `Type.Object` and `Type.Tuple` recorded
+  their `default`, but the input and output types lost it, so a field typed
+  `Type.Union([Type.Literal('a'), Type.Literal('b')], { default: 'a' })` was
+  required on input even though validation fills it in. `Type.Intersect` and
+  `Type.Record` now record their `default` too.
+
 ## [0.5.0] — 2026-12-08
 
 ### Changed

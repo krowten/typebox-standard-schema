@@ -44,6 +44,40 @@ describe('input and output types differ where validation fills or decodes', () =
     expect(parse(S, { items: [{}], either: null, both: { q: 'q' } })).toEqual({ items: [{ qty: 1 }], either: null, both: { p: 0, q: 'q' } })
   })
 
+  test('a default on a composite schema makes its property optional too', () => {
+    const S = Type.Object({
+      literal: Type.Literal('a', { default: 'a' }),
+      union: Type.Union([Type.Literal('a'), Type.Literal('b')], { default: 'a' }),
+      both: Type.Intersect([Type.Object({ x: Type.Number() }), Type.Object({ y: Type.Number() })], { default: { x: 1, y: 2 } }),
+      nested: Type.Object({ z: Type.String() }, { default: { z: 'z' } }),
+      list: Type.Array(Type.String(), { default: [] }),
+      pair: Type.Tuple([Type.String(), Type.Number()], { default: ['a', 1] }),
+      map: Type.Record(Type.String(), Type.Number(), { default: { k: 1 } }),
+      maybe: Type.Optional(Type.Union([Type.Literal('a'), Type.Literal('b')], { default: 'b' })),
+    })
+    expectTypeOf<In<typeof S>>().toEqualTypeOf<{
+      literal?: 'a'
+      union?: 'a' | 'b'
+      both?: { x: number } & { y: number }
+      nested?: { z: string }
+      list?: string[]
+      pair?: [string, number]
+      map?: { [key: string]: number }
+      maybe?: 'a' | 'b'
+    }>()
+    expectTypeOf<Out<typeof S>>().toEqualTypeOf<{
+      literal: 'a'
+      union: 'a' | 'b'
+      both: { x: number } & { y: number }
+      nested: { z: string }
+      list: string[]
+      pair: [string, number]
+      map: { [key: string]: number }
+      maybe: 'a' | 'b'
+    }>()
+    expect(parse(S, {})).toEqual({ literal: 'a', union: 'a', both: { x: 1, y: 2 }, nested: { z: 'z' }, list: [], pair: ['a', 1], map: { k: 1 }, maybe: 'b' })
+  })
+
   test('projections keep the difference', () => {
     const User = Type.Object({ id: Type.Readonly(Type.String()), role: Type.String({ default: 'user' }) })
     expectTypeOf<In<typeof User>>().toEqualTypeOf<{ role?: string }>()

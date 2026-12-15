@@ -4,7 +4,7 @@
 // compose by value (nested objects) — for recursive types use Type.Cyclic,
 // whose string refs resolve against its own inline $defs.
 
-import type { TAny, TArray, TArrayOptions, TBigInt, TBoolean, TCodec, TEnum, TEnumValue, TEvaluate, TIndex, TInteger, TInterface, TKeysToIndexer, TLiteral, TLiteralValue, TNull, TNumber, TNumberOptions, TObject, TObjectOptions, TOmit, TPartial, TPick, TProperties, TRequired, TSchema, TSchemaOptions, TString, TStringOptions, TTuple, TTupleOptions, TTypeScriptEnumLike, TTypeScriptEnumToEnumValues, TUnion, TUnknown, TUnsafe } from 'typebox'
+import type { TAny, TArray, TArrayOptions, TBigInt, TBoolean, TCodec, TEnum, TEnumValue, TEvaluate, TIndex, TInteger, TInterface, TIntersect, TIntersectOptions, TKeysToIndexer, TLiteral, TLiteralValue, TNull, TNumber, TNumberOptions, TObject, TObjectOptions, TOmit, TPartial, TPick, TProperties, TRequired, TSchema, TSchemaOptions, TString, TStringOptions, TTuple, TTupleOptions, TTypeScriptEnumLike, TTypeScriptEnumToEnumValues, TUnion, TUnknown, TUnsafe } from 'typebox'
 import type { WithStandard } from './standard'
 import type { TComposite, TDefaultOf, TOverride, TRead, TReadonly, TReshaped, TWithoutDefaults, TWrite, TWriteonly } from './types'
 import OriginalType from 'typebox'
@@ -244,7 +244,7 @@ export type TDate = TCodec<TUnsafe<string | Date>, Date>
 // The factories a `default` is commonly passed to keep typebox's runtime but
 // record the default in the result type (TDefaultOf), for InferInput and
 // InferOutput.
-type Defaulting = 'String' | 'Number' | 'Integer' | 'Boolean' | 'BigInt' | 'Null' | 'Unknown' | 'Any' | 'Literal' | 'Enum' | 'Union' | 'Array' | 'Object' | 'Tuple'
+type Defaulting = 'String' | 'Number' | 'Integer' | 'Boolean' | 'BigInt' | 'Null' | 'Unknown' | 'Any' | 'Literal' | 'Enum' | 'Union' | 'Intersect' | 'Array' | 'Object' | 'Record' | 'Tuple'
 
 type CustomType = Omit<typeof OriginalType, 'Readonly' | 'Partial' | 'Required' | 'Pick' | 'Omit' | 'Evaluate' | 'Index' | 'Interface' | Defaulting> & {
   String: <O extends TStringOptions = TStringOptions>(options?: O) => TString & TDefaultOf<O>
@@ -261,8 +261,11 @@ type CustomType = Omit<typeof OriginalType, 'Readonly' | 'Partial' | 'Required' 
     <E extends TTypeScriptEnumLike, O extends TSchemaOptions = TSchemaOptions>(value: E, options?: O): TEnum<TTypeScriptEnumToEnumValues<E>> & TDefaultOf<O>
   }
   Union: <Types extends TSchema[], O extends TSchemaOptions = TSchemaOptions>(anyOf: [...Types], options?: O) => TUnion<Types> & TDefaultOf<O>
+  Intersect: <Types extends TSchema[], O extends TIntersectOptions = TIntersectOptions>(allOf: [...Types], options?: O) => TIntersect<Types> & TDefaultOf<O>
   Array: <T extends TSchema, O extends TArrayOptions = TArrayOptions>(items: T, options?: O) => TArray<T> & TDefaultOf<O>
   Object: <P extends TProperties, O extends TObjectOptions = TObjectOptions>(properties: P, options?: O) => TObject<P> & TDefaultOf<O>
+  // typebox's own result type (TRecordAction) is not exported; this is it.
+  Record: <K extends TSchema, V extends TSchema, O extends TObjectOptions = TObjectOptions>(key: K, value: V, options?: O) => ReturnType<typeof OriginalType.Record<K, V>> & TDefaultOf<O>
   Tuple: <Types extends TSchema[], O extends TTupleOptions = TTupleOptions>(types: [...Types], options?: O) => TTuple<Types> & TDefaultOf<O>
   Read: <T extends TSchema>(schema: T, options?: ProjectionOptions) => TRead<T>
   Date: <O extends TSchemaOptions = TSchemaOptions>(options?: O) => TDate & TDefaultOf<O>

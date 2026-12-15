@@ -66,10 +66,15 @@ type TProjectProp<V extends TSchema, F extends Flag, Sealed extends boolean>
 //
 // Sealed mirrors the runtime's implicit target: a projection nested in the
 // tree is left as it is instead of being projected again.
+//
+// A node rebuilt here (a union, an object, an array...) keeps the `default`
+// its factory recorded (TKeepDefault): InferInput and InferOutput read it
+// after projecting.
 type TProject<T extends TSchema, F extends Flag, Sealed extends boolean = false>
   = Sealed extends true
-    ? T extends TProjection ? T : TProjectNode<T, F, Sealed>
-    : TProjectNode<T, F, Sealed>
+    ? T extends TProjection ? T : TKeepDefault<T, TProjectNode<T, F, Sealed>>
+    : TKeepDefault<T, TProjectNode<T, F, Sealed>>
+type TKeepDefault<T extends TSchema, R> = T extends TDefaulted ? R & TDefaulted : R
 type TProjectNode<T extends TSchema, F extends Flag, Sealed extends boolean>
   = T extends TCyclic<infer Defs extends TProperties, infer Ref extends string>
     ? TCyclic<{ [K in keyof Defs]: TProject<Defs[K], F, Sealed> }, Ref>
